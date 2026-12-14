@@ -1,0 +1,704 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>linked-suite — لوحة التحكم والجدولة الذكية</title>
+  <style>
+    :root {
+      --bg:#0b1120; --surface:#111827; --card:#1e293b; --muted:#94a3b8;
+      --text:#f8fafc; --accent:#0a66c2; --accent2:#38bdf8;
+      --ok:#22c55e; --warn:#f59e0b; --err:#ef4444; --border:#334155;
+    }
+    * { box-sizing:border-box; }
+    body { margin:0; font-family:Tahoma,system-ui,-apple-system,sans-serif; background:var(--bg); color:var(--text); line-height:1.65; }
+    header { background:#070d19; border-bottom:1px solid var(--border); padding:14px 24px; display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:12px; position:sticky; top:0; z-index:40; }
+    header h1 { margin:0; font-size:1.18rem; display:flex; align-items:center; gap:8px; }
+    header small { color:var(--muted); display:block; font-size:0.8rem; }
+    main { max-width:1320px; margin:0 auto; padding:20px; display:grid; gap:18px; }
+    .stats { display:grid; grid-template-columns:repeat(auto-fit,minmax(140px,1fr)); gap:12px; }
+    .stat { background:var(--card); border:1px solid var(--border); border-radius:12px; padding:12px 14px; }
+    .stat .num { font-size:1.55rem; font-weight:700; color:var(--accent2); }
+    .stat .lbl { color:var(--muted); font-size:0.82rem; }
+    .tabs { display:flex; flex-wrap:wrap; gap:8px; border-bottom:1px solid var(--border); padding-bottom:10px; }
+    .tab-btn { background:var(--surface); color:var(--muted); border:1px solid var(--border); border-radius:10px; padding:8px 14px; cursor:pointer; font-weight:600; font-family:inherit; }
+    .tab-btn.active { background:var(--accent); color:#fff; border-color:var(--accent); }
+    .tab-panel { display:none; }
+    .tab-panel.active { display:grid; gap:16px; }
+    .card { background:var(--card); border:1px solid var(--border); border-radius:12px; padding:18px; }
+    .card h2, .card h3 { margin:0 0 12px 0; font-size:1.03rem; }
+    .row { display:flex; flex-wrap:wrap; gap:8px; align-items:center; }
+    .grid-2 { display:grid; grid-template-columns:repeat(auto-fit,minmax(260px,1fr)); gap:12px; }
+    label.field { display:grid; gap:4px; font-size:0.86rem; color:#cbd5e1; }
+    input, textarea, select { background:#0f172a; color:var(--text); border:1px solid var(--border); border-radius:8px; padding:8px 10px; font-family:inherit; font-size:0.9rem; }
+    textarea { width:100%; resize:vertical; }
+    button { background:var(--accent); color:#fff; border:none; border-radius:8px; padding:8px 14px; cursor:pointer; font-weight:600; font-family:inherit; font-size:0.88rem; }
+    button.secondary { background:#334155; }
+    button.danger { background:var(--err); }
+    button.ok { background:var(--ok); color:#052e16; }
+    button.warn { background:var(--warn); color:#1f1300; }
+    button:disabled { opacity:0.5; cursor:not-allowed; }
+    .sender-pill { display:inline-flex; align-items:center; gap:8px; background:#0f172a; border:1px solid var(--border); padding:6px 12px; border-radius:999px; font-size:0.88rem; }
+    .posts-grid { display:grid; gap:14px; }
+    .post { background:#0f172a; border:1px solid var(--border); border-radius:10px; padding:14px; display:grid; gap:10px; }
+    .badge { padding:2px 9px; border-radius:999px; font-size:0.76rem; font-weight:700; display:inline-block; }
+    .badge.scheduled { background:#451a03; color:#fbbf24; }
+    .badge.publishing { background:#3b0764; color:#e879f9; }
+    .badge.published { background:#052e16; color:#4ade80; }
+    .badge.failed { background:#450a0a; color:#f87171; }
+    .badge.cancelled, .badge.draft { background:#1e293b; color:#cbd5e1; }
+    .badge.mode { background:#0c4a6e; color:#7dd3fc; }
+    .post-text { white-space:pre-wrap; background:#111827; padding:12px; border-radius:8px; max-height:240px; overflow:auto; font-size:0.9rem; border:1px solid #1f2937; }
+    .thumbs { display:flex; flex-wrap:wrap; gap:10px; align-items:center; }
+    .thumbs img { max-height:110px; border-radius:8px; border:1px solid var(--border); }
+    .first-comment { background:#172554; border-radius:8px; padding:8px 12px; font-size:0.85rem; color:#bfdbfe; white-space:pre-wrap; }
+    .err-box { background:#450a0a; border:1px solid #991b1b; border-radius:8px; padding:8px 12px; font-size:0.85rem; color:#fecaca; }
+    table { width:100%; border-collapse:collapse; font-size:0.87rem; }
+    th, td { text-align:right; padding:8px 10px; border-bottom:1px solid var(--border); }
+    th { color:var(--muted); font-weight:600; }
+    .modal-backdrop { position:fixed; inset:0; background:rgba(0,0,0,0.72); display:none; align-items:center; justify-content:center; z-index:100; padding:16px; }
+    .modal-backdrop.open { display:flex; }
+    .modal { background:var(--card); border:1px solid var(--border); border-radius:14px; max-width:720px; width:100%; max-height:92vh; overflow:auto; padding:20px; display:grid; gap:12px; }
+    #toast { position:fixed; bottom:20px; left:20px; background:#0f172a; border:1px solid var(--accent2); padding:10px 16px; border-radius:10px; display:none; z-index:200; max-width:440px; box-shadow:0 10px 25px rgba(0,0,0,0.45); }
+    a { color:var(--accent2); }
+  </style>
+</head>
+<body>
+  <header>
+    <div>
+      <h1>linked-suite <span class="badge mode">v__VERSION__</span></h1>
+      <small>منظومة جلب وجدولة ونشر منشورات LinkedIn من Gmail · تطوير: Abdulaziz mohammed Alqudimi (Alqudimi)</small>
+    </div>
+    <div class="row">
+      <button id="syncBtn" onclick="quickSync(false)">🔄 مزامنة Gmail الآن</button>
+      <button class="ok" onclick="openCreateModal()">➕ منشور يدوي</button>
+      <button id="schedBtn" class="secondary" onclick="toggleScheduler()">⏱️ المجدول الآلي</button>
+      <button class="secondary" onclick="refreshAll()">تحديث</button>
+    </div>
+  </header>
+
+  <main>
+    <section class="stats" id="stats"></section>
+
+    <nav class="tabs">
+      <button class="tab-btn active" onclick="switchTab('queue', this)">🗓️ طابور المنشورات</button>
+      <button class="tab-btn" onclick="switchTab('senders', this)">📧 المرسلون ومزامنة Gmail</button>
+      <button class="tab-btn" onclick="switchTab('settings', this)">⚙️ إعدادات الجدولة والنظام</button>
+      <button class="tab-btn" onclick="switchTab('linkedin', this)">🔗 ربط حساب LinkedIn</button>
+      <button class="tab-btn" onclick="switchTab('history', this)">📜 سجل المزامنة</button>
+    </nav>
+
+    <!-- TAB 1: QUEUE -->
+    <section id="tab-queue" class="tab-panel active">
+      <div class="card">
+        <div class="row" style="justify-content:space-between; margin-bottom:14px;">
+          <h2 style="margin:0;">المنشورات المجدولة والمعالجة</h2>
+          <div class="row">
+            <input id="searchQuery" type="search" placeholder="بحث في العنوان أو المحتوى..." oninput="loadPosts()" style="min-width:210px;" />
+            <select id="senderFilter" onchange="loadPosts()"><option value="">كل المرسلين</option></select>
+            <select id="statusFilter" onchange="loadPosts()">
+              <option value="">كل الحالات</option>
+              <option value="scheduled">مجدول (scheduled)</option>
+              <option value="published">منشور (published)</option>
+              <option value="failed">فشل (failed)</option>
+              <option value="draft">مسودة (draft)</option>
+              <option value="cancelled">ملغي (cancelled)</option>
+            </select>
+          </div>
+        </div>
+        <div class="posts-grid" id="postsList"></div>
+      </div>
+    </section>
+
+    <!-- TAB 2: SENDERS & SYNC -->
+    <section id="tab-senders" class="tab-panel">
+      <div class="card">
+        <h2>📧 المرسلون المراقبون في Gmail</h2>
+        <div class="row" style="margin-bottom:12px;">
+          <input id="newSenderEmail" type="email" placeholder="example@gmail.com" style="min-width:250px;" />
+          <input id="newSenderName" type="text" placeholder="اسم اختياري" />
+          <input id="newSenderNotes" type="text" placeholder="ملاحظة اختيارية" />
+          <button onclick="addSender()">+ إضافة مرسل</button>
+        </div>
+        <div class="row" id="sendersList"></div>
+      </div>
+
+      <div class="card">
+        <h2>📥 مزامنة متقدمة من مجلدات Gmail</h2>
+        <div class="row" style="margin-bottom:10px;">
+          <button class="secondary" onclick="loadGmailFolders()">📂 جلب مجلدات Gmail</button>
+          <select id="syncFolderSelect" style="min-width:220px;"><option value="INBOX">INBOX</option></select>
+          <input id="syncLimit" type="number" min="1" max="200" placeholder="حد الرسائل لكل مرسل (اختياري)" style="width:210px;" />
+          <label class="row" style="font-size:0.86rem;"><input id="syncAllowDup" type="checkbox" /> السماح بالتكرار</label>
+          <label class="row" style="font-size:0.86rem;"><input id="syncDryRun" type="checkbox" /> تجربة بدون حفظ</label>
+          <button onclick="runAdvancedSync()">تشغيل المزامنة</button>
+        </div>
+        <pre id="syncResultBox" style="display:none;background:#0f172a;padding:12px;border-radius:8px;overflow:auto;font-size:0.85rem;"></pre>
+      </div>
+
+      <div class="card">
+        <h2>📨 آخر الإيميلات المعالجة</h2>
+        <div style="overflow:auto;">
+          <table>
+            <thead><tr><th>UID</th><th>المجلد</th><th>المرسل</th><th>الموضوع</th><th>النمط المكتشف</th><th>منشورات</th></tr></thead>
+            <tbody id="emailsTableBody"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 3: SETTINGS -->
+    <section id="tab-settings" class="tab-panel">
+      <div class="card">
+        <h2>⚙️ إعدادات الجدولة والأتمتة (تُحفظ تلقائياً في SQLite)</h2>
+        <div class="grid-2">
+          <label class="field">المنطقة الزمنية (IANA)
+            <input id="cfgTimezone" type="text" placeholder="Asia/Riyadh" />
+          </label>
+          <label class="field">أوقات النشر اليومية (مفصولة بفاصلة)
+            <input id="cfgPostingTimes" type="text" placeholder="09:00,14:00,19:30" />
+          </label>
+          <label class="field">الحد الأقصى للمنشورات يومياً
+            <input id="cfgMaxPerDay" type="number" min="1" max="20" />
+          </label>
+          <label class="field">الفاصل الأدنى بين المنشورات (دقائق)
+            <input id="cfgMinGap" type="number" min="5" max="1440" />
+          </label>
+          <label class="field">فترة فحص Gmail التلقائي (دقائق)
+            <input id="cfgPollMin" type="number" min="1" max="1440" />
+          </label>
+          <label class="field">مجلدات Gmail الافتراضية (مفصولة بفاصلة)
+            <input id="cfgFolders" type="text" placeholder="INBOX" />
+          </label>
+          <label class="field">تفضيل المرفق عند وجود صورة وPDF معاً
+            <select id="cfgMediaPref">
+              <option value="auto">تلقائي (صورة أولاً)</option>
+              <option value="image">صورة دائماً</option>
+              <option value="document">مستند PDF دائماً</option>
+            </select>
+          </label>
+          <label class="field">محرك النشر على LinkedIn
+            <select id="cfgBackend">
+              <option value="auto">تلقائي (auto)</option>
+              <option value="playwright">متصفح Playwright</option>
+              <option value="api">LinkedIn Official API</option>
+              <option value="dry_run">وضع التجربة فقط (dry_run)</option>
+            </select>
+          </label>
+        </div>
+        <div class="row" style="margin-top:12px;">
+          <label class="row"><input id="cfgAutoComment" type="checkbox" /> نشر أول تعليق تلقائياً (الروابط)</label>
+          <label class="row"><input id="cfgMarkSeen" type="checkbox" /> تعليم رسائل Gmail كمقروءة بعد الجلب</label>
+        </div>
+        <div class="row" style="margin-top:14px;">
+          <button onclick="saveConfig()">💾 حفظ الإعدادات</button>
+          <button class="secondary" onclick="loadConfig()">إعادة تحميل</button>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2>⏱️ حالة المجدول الخلفي (APScheduler)</h2>
+        <div id="schedulerInfo" style="margin-bottom:12px;color:#cbd5e1;"></div>
+        <div class="row">
+          <button class="ok" onclick="startScheduler(false)">▶️ تشغيل المجدول الحي</button>
+          <button class="warn" onclick="startScheduler(true)">🧪 تشغيل المجدول (Dry-Run)</button>
+          <button class="danger" onclick="stopScheduler()">⏹️ إيقاف المجدول</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 4: LINKEDIN SESSION -->
+    <section id="tab-linkedin" class="tab-panel">
+      <div class="card">
+        <h2>🔗 حالة جلسة LinkedIn</h2>
+        <div id="linkedinStatusBox" style="margin-bottom:14px;"></div>
+        <div class="row">
+          <button onclick="checkLinkedIn()">🔍 فحص جلسة LinkedIn الآن</button>
+          <button class="secondary" onclick="loadLinkedInStatus()">تحديث الحالة</button>
+        </div>
+        <pre id="linkedinCheckOut" style="display:none;background:#0f172a;padding:12px;border-radius:8px;margin-top:12px;white-space:pre-wrap;"></pre>
+      </div>
+
+      <div class="card">
+        <h2>🍪 استيراد كوكي الجلسة (<code>li_at</code> أو JSON)</h2>
+        <p style="color:var(--muted);font-size:0.88rem;margin-top:0;">
+          إذا طلب LinkedIn رمز تحقق عند التشغيل على خادم سحابي بدون شاشة، يمكنك لصق قيمة كوكي <code>li_at</code> من متصفحك (أو تصدير JSON) لحفظ جلسة دائمة في <code>data/linkedin_session.json</code>.
+        </p>
+        <textarea id="cookieInput" rows="3" placeholder="الصق قيمة li_at هنا (مثال: AQED...) أو مصفوفة JSON للكوكيز"></textarea>
+        <div class="row" style="margin-top:10px;">
+          <button onclick="importCookie()">💾 حفظ جلسة LinkedIn</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 5: SYNC HISTORY -->
+    <section id="tab-history" class="tab-panel">
+      <div class="card">
+        <h2>📜 سجل دورات المزامنة</h2>
+        <div style="overflow:auto;">
+          <table>
+            <thead><tr><th>#</th><th>البدء</th><th>الانتهاء</th><th>إيميلات</th><th>مجدولة</th><th>مكررة</th><th>وسائط</th><th>أخطاء</th></tr></thead>
+            <tbody id="syncRunsBody"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- MODAL: EDIT / RESCHEDULE POST -->
+  <div id="editModal" class="modal-backdrop">
+    <div class="modal">
+      <div class="row" style="justify-content:space-between;">
+        <h2 style="margin:0;">✏️ تعديل وجدولة المنشور <span id="editPostIdLabel"></span></h2>
+        <button class="secondary" onclick="closeModal('editModal')">✕</button>
+      </div>
+      <input type="hidden" id="editPostId" />
+      <label class="field">العنوان <input id="editTitle" type="text" /></label>
+      <label class="field">محتوى المنشور <textarea id="editContent" rows="8"></textarea></label>
+      <label class="field">أول تعليق تلقائي (اختياري) <textarea id="editFirstComment" rows="2"></textarea></label>
+      <div class="grid-2">
+        <label class="field">موعد النشر (توقيتك المحلي) <input id="editScheduledAt" type="datetime-local" /></label>
+        <label class="field">نمط المرفق
+          <select id="editAttachMode">
+            <option value="auto">تلقائي (auto)</option>
+            <option value="image">صورة (image)</option>
+            <option value="document">مستند PDF (document)</option>
+            <option value="text_only">نص فقط (text_only)</option>
+          </select>
+        </label>
+        <label class="field">الحالة
+          <select id="editStatus">
+            <option value="scheduled">مجدول (scheduled)</option>
+            <option value="draft">مسودة (draft)</option>
+            <option value="cancelled">ملغي (cancelled)</option>
+          </select>
+        </label>
+      </div>
+      <div class="row" style="justify-content:flex-end;">
+        <button class="secondary" onclick="closeModal('editModal')">إلغاء</button>
+        <button onclick="savePostEdit()">💾 حفظ التعديلات</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: CREATE MANUAL POST -->
+  <div id="createModal" class="modal-backdrop">
+    <div class="modal">
+      <div class="row" style="justify-content:space-between;">
+        <h2 style="margin:0;">➕ إنشاء وجدولة منشور يدوي</h2>
+        <button class="secondary" onclick="closeModal('createModal')">✕</button>
+      </div>
+      <label class="field">العنوان <input id="createTitle" type="text" placeholder="عنوان مختصر للمنشور" /></label>
+      <label class="field">محتوى المنشور <textarea id="createContent" rows="7" placeholder="اكتب نص المنشور مع الهاشتاجات..."></textarea></label>
+      <label class="field">أول تعليق تلقائي (رابط المصدر أو المستودع) <input id="createFirstComment" type="text" placeholder="https://github.com/Alqudimi/..." /></label>
+      <div class="grid-2">
+        <label class="field">موعد النشر (اتركه فارغاً للجدولة التلقائية) <input id="createScheduledAt" type="datetime-local" /></label>
+        <label class="field">إرفاق صورة أو ملف PDF (اختياري) <input id="createFile" type="file" accept="image/*,.pdf" /></label>
+      </div>
+      <div class="row" style="justify-content:flex-end;">
+        <button class="secondary" onclick="closeModal('createModal')">إلغاء</button>
+        <button class="ok" onclick="submitManualPost()">✅ إضافة للجدولة</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast"></div>
+
+  <script>
+    let postsCache = {};
+    let schedulerRunning = false;
+
+    function esc(s) {
+      return String(s ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+    }
+
+    function showToast(msg) {
+      const el = document.getElementById('toast');
+      el.textContent = msg;
+      el.style.display = 'block';
+      setTimeout(() => el.style.display = 'none', 4500);
+    }
+
+    function switchTab(name, btn) {
+      document.querySelectorAll('.tab-panel').forEach(p => p.classList.remove('active'));
+      document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
+      document.getElementById('tab-' + name).classList.add('active');
+      if (btn) btn.classList.add('active');
+      if (name === 'senders') { loadSenders(); loadProcessedEmails(); }
+      if (name === 'settings') { loadConfig(); loadSchedulerStatus(); }
+      if (name === 'linkedin') { loadLinkedInStatus(); }
+      if (name === 'history') { loadSyncRuns(); }
+    }
+
+    function closeModal(id) { document.getElementById(id).classList.remove('open'); }
+    function openCreateModal() { document.getElementById('createModal').classList.add('open'); }
+
+    async function loadStats() {
+      const [s, li, sch] = await Promise.all([
+        fetch('/api/stats').then(r => r.json()),
+        fetch('/api/linkedin/status').then(r => r.json()),
+        fetch('/api/scheduler/status').then(r => r.json()),
+      ]);
+      schedulerRunning = !!sch.running;
+      const sb = document.getElementById('schedBtn');
+      sb.textContent = schedulerRunning ? '🟢 المجدول يعمل (إيقاف)' : '⏱️ تشغيل المجدول الآلي';
+      sb.className = schedulerRunning ? 'ok' : 'secondary';
+
+      const items = [
+        ['المرسلون النشطون', s.enabled_senders],
+        ['إيميلات معالجة', s.processed_emails],
+        ['مجدولة', s.scheduled],
+        ['منشورة', s.published],
+        ['فاشلة', s.failed],
+        ['الإجمالي', s.total_posts],
+        ['جلسة LinkedIn', li.has_li_at ? '✅ جاهزة' : '⚠️ غير مفعلة'],
+      ];
+      document.getElementById('stats').innerHTML = items.map(([l, n]) =>
+        `<div class="stat"><div class="num">${esc(n)}</div><div class="lbl">${esc(l)}</div></div>`
+      ).join('');
+    }
+
+    async function loadSenders() {
+      const list = await (await fetch('/api/senders')).json();
+      document.getElementById('sendersList').innerHTML = list.map(s => `
+        <span class="sender-pill">
+          <span>${s.enabled ? '🟢' : '⚪'} <b>${esc(s.email)}</b>${s.name ? ' (' + esc(s.name) + ')' : ''}</span>
+          <button class="secondary" style="padding:3px 8px;font-size:0.78rem;" onclick="toggleSender('${esc(s.email)}', ${!s.enabled})">${s.enabled ? 'إيقاف' : 'تفعيل'}</button>
+          <button class="danger" style="padding:3px 8px;font-size:0.78rem;" onclick="removeSender('${esc(s.email)}')">حذف</button>
+        </span>
+      `).join('');
+
+      const sf = document.getElementById('senderFilter');
+      const cur = sf.value;
+      sf.innerHTML = '<option value="">كل المرسلين</option>' + list.map(s =>
+        `<option value="${esc(s.email)}">${esc(s.email)}</option>`
+      ).join('');
+      sf.value = cur;
+    }
+
+    async function addSender() {
+      const email = document.getElementById('newSenderEmail').value.trim();
+      const name = document.getElementById('newSenderName').value.trim();
+      const notes = document.getElementById('newSenderNotes').value.trim();
+      if (!email) return;
+      await fetch('/api/senders', {
+        method: 'POST', headers: {'Content-Type':'application/json'},
+        body: JSON.stringify({email, name, notes})
+      });
+      document.getElementById('newSenderEmail').value = '';
+      document.getElementById('newSenderName').value = '';
+      document.getElementById('newSenderNotes').value = '';
+      showToast('تمت إضافة المرسل: ' + email);
+      refreshAll();
+    }
+
+    async function toggleSender(email, enabled) {
+      await fetch(`/api/senders/${encodeURIComponent(email)}?enabled=${enabled}`, {method:'PATCH'});
+      refreshAll();
+    }
+
+    async function removeSender(email) {
+      if (!confirm('حذف المرسل ' + email + '؟')) return;
+      await fetch(`/api/senders/${encodeURIComponent(email)}`, {method:'DELETE'});
+      showToast('تم حذف المرسل: ' + email);
+      refreshAll();
+    }
+
+    async function loadPosts() {
+      const st = document.getElementById('statusFilter').value;
+      const sender = document.getElementById('senderFilter').value;
+      const q = document.getElementById('searchQuery').value.trim();
+      const params = new URLSearchParams();
+      if (st) params.set('status', st);
+      if (sender) params.set('sender', sender);
+      if (q) params.set('search', q);
+      const posts = await (await fetch('/api/posts?' + params.toString())).json();
+      postsCache = {};
+      if (!posts.length) {
+        document.getElementById('postsList').innerHTML = '<p style="color:#94a3b8;">لا توجد منشورات مطابقة — اضغط "مزامنة Gmail الآن" أو "منشور يدوي".</p>';
+        return;
+      }
+      document.getElementById('postsList').innerHTML = posts.map(p => {
+        postsCache[p.id] = p;
+        const imgs = (p.media_urls || []).map(u => `<a href="${esc(u)}" target="_blank"><img src="${esc(u)}" alt="media" /></a>`).join('');
+        const doc = p.document_url ? `<a href="${esc(p.document_url)}" target="_blank">📄 معاينة PDF المرفق</a>` : '';
+        const fc = p.first_comment ? `<div class="first-comment"><b>أول تعليق تلقائي:</b> ${esc(p.first_comment)}</div>` : '';
+        const err = p.last_error ? `<div class="err-box">⚠️ آخر خطأ: ${esc(p.last_error)}</div>` : '';
+        const pubLink = p.linkedin_post_url ? `<a href="${esc(p.linkedin_post_url)}" target="_blank">🔗 عرض المنشور على LinkedIn</a>` : '';
+        const retryBtn = (p.status === 'failed' || p.status === 'cancelled' || p.status === 'draft')
+          ? `<button class="warn" onclick="retryPost(${p.id})">🔁 إعادة للجدولة</button>` : '';
+        return `
+          <div class="post">
+            <div class="row" style="justify-content:space-between;">
+              <div>
+                <span class="badge ${esc(p.status)}">${esc(p.status)}</span>
+                <span class="badge mode">${esc(p.attach_mode || 'auto')}</span>
+                <b>#${p.id}</b> — ${esc(p.title || p.subject)}
+              </div>
+              <small style="color:#94a3b8;">${esc(p.sender)} · ⏰ ${esc(p.scheduled_at_local)} · (${esc(p.source_pattern)})</small>
+            </div>
+            <div class="post-text">${esc(p.content)}</div>
+            ${fc}
+            ${err}
+            <div class="thumbs">${imgs} ${doc} ${pubLink}</div>
+            <div class="row">
+              <button class="secondary" onclick="openEditModal(${p.id})">✏️ تعديل / جدولة</button>
+              <button class="ok" onclick="publishPost(${p.id}, true)">🧪 اختبار نشر</button>
+              <button onclick="publishPost(${p.id}, false)">🚀 نشر الآن</button>
+              ${retryBtn}
+              <button class="secondary" onclick="cancelPost(${p.id})">⛔ إلغاء</button>
+              <button class="danger" onclick="deletePost(${p.id})">🗑️ حذف</button>
+            </div>
+          </div>
+        `;
+      }).join('');
+    }
+
+    function openEditModal(id) {
+      const p = postsCache[id];
+      if (!p) return;
+      document.getElementById('editPostId').value = p.id;
+      document.getElementById('editPostIdLabel').textContent = '#' + p.id;
+      document.getElementById('editTitle').value = p.title || '';
+      document.getElementById('editContent').value = p.content || '';
+      document.getElementById('editFirstComment').value = p.first_comment || '';
+      document.getElementById('editAttachMode').value = p.attach_mode || 'auto';
+      document.getElementById('editStatus').value = ['scheduled','draft','cancelled'].includes(p.status) ? p.status : 'scheduled';
+      document.getElementById('editScheduledAt').value = p.scheduled_at_input || '';
+      document.getElementById('editModal').classList.add('open');
+    }
+
+    async function savePostEdit() {
+      const id = document.getElementById('editPostId').value;
+      const body = {
+        title: document.getElementById('editTitle').value,
+        content: document.getElementById('editContent').value,
+        first_comment: document.getElementById('editFirstComment').value,
+        attach_mode: document.getElementById('editAttachMode').value,
+        status: document.getElementById('editStatus').value,
+      };
+      const dtVal = document.getElementById('editScheduledAt').value;
+      if (dtVal) body.scheduled_at = dtVal;
+      const resp = await fetch(`/api/posts/${id}`, {
+        method:'PATCH', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)
+      });
+      if (resp.ok) {
+        closeModal('editModal');
+        showToast('✅ تم حفظ تعديلات المنشور #' + id);
+        refreshAll();
+      } else {
+        showToast('❌ فشل الحفظ: ' + (await resp.text()));
+      }
+    }
+
+    async function submitManualPost() {
+      const content = document.getElementById('createContent').value.trim();
+      if (!content) { showToast('⚠️ محتوى المنشور مطلوب'); return; }
+      const fd = new FormData();
+      fd.append('title', document.getElementById('createTitle').value.trim());
+      fd.append('content', content);
+      fd.append('first_comment', document.getElementById('createFirstComment').value.trim());
+      const dt = document.getElementById('createScheduledAt').value;
+      if (dt) fd.append('scheduled_at', dt);
+      const fileEl = document.getElementById('createFile');
+      if (fileEl.files.length) fd.append('file', fileEl.files[0]);
+
+      const resp = await fetch('/api/posts', { method:'POST', body: fd });
+      if (resp.ok) {
+        closeModal('createModal');
+        document.getElementById('createTitle').value = '';
+        document.getElementById('createContent').value = '';
+        document.getElementById('createFirstComment').value = '';
+        document.getElementById('createScheduledAt').value = '';
+        fileEl.value = '';
+        showToast('✅ تمت إضافة المنشور للجدولة بنجاح');
+        refreshAll();
+      } else {
+        showToast('❌ خطأ: ' + (await resp.text()));
+      }
+    }
+
+    async function retryPost(id) {
+      await fetch(`/api/posts/${id}/retry`, {method:'POST'});
+      showToast('🔁 تمت إعادة المنشور #' + id + ' إلى الجدولة');
+      refreshAll();
+    }
+
+    async function cancelPost(id) {
+      await fetch(`/api/posts/${id}`, {
+        method:'PATCH', headers:{'Content-Type':'application/json'},
+        body: JSON.stringify({status:'cancelled'})
+      });
+      refreshAll();
+    }
+
+    async function deletePost(id) {
+      if (!confirm('حذف المنشور #' + id + ' نهائياً؟')) return;
+      await fetch(`/api/posts/${id}`, {method:'DELETE'});
+      showToast('🗑️ تم حذف المنشور #' + id);
+      refreshAll();
+    }
+
+    async function publishPost(id, dryRun) {
+      showToast(dryRun ? '🧪 جاري التحقق من المنشور...' : '🚀 جاري النشر على LinkedIn...');
+      const res = await (await fetch(`/api/posts/${id}/publish?dry_run=${dryRun}`, {method:'POST'})).json();
+      showToast(res.success ? ('✅ ' + (res.message || 'تم النشر')) : ('❌ ' + (res.error || 'فشل النشر')));
+      refreshAll();
+    }
+
+    async function quickSync(dryRun) {
+      const btn = document.getElementById('syncBtn');
+      btn.disabled = true; btn.textContent = '⏳ جاري المزامنة...';
+      try {
+        const res = await (await fetch('/api/sync', {
+          method:'POST', headers:{'Content-Type':'application/json'},
+          body: JSON.stringify({dry_run: dryRun})
+        })).json();
+        showToast(`تمت المزامنة: ${res.emails_processed} بريد، ${res.posts_scheduled} منشور مجدول، ${res.posts_skipped_duplicate} مكرر، ${res.media_files_saved} وسائط`);
+        refreshAll();
+      } finally {
+        btn.disabled = false; btn.textContent = '🔄 مزامنة Gmail الآن';
+      }
+    }
+
+    async function loadGmailFolders() {
+      const resp = await fetch('/api/folders');
+      if (!resp.ok) { showToast('❌ تعذر جلب مجلدات Gmail'); return; }
+      const folders = await resp.json();
+      document.getElementById('syncFolderSelect').innerHTML = folders.map(f => `<option value="${esc(f)}">${esc(f)}</option>`).join('');
+      showToast('📂 تم جلب ' + folders.length + ' مجلد من Gmail');
+    }
+
+    async function runAdvancedSync() {
+      const folder = document.getElementById('syncFolderSelect').value;
+      const lim = document.getElementById('syncLimit').value;
+      const body = {
+        folders: [folder],
+        limit_per_sender: lim ? parseInt(lim, 10) : null,
+        allow_duplicates: document.getElementById('syncAllowDup').checked,
+        dry_run: document.getElementById('syncDryRun').checked,
+      };
+      showToast('⏳ جاري تشغيل المزامنة...');
+      const res = await (await fetch('/api/sync', {
+        method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)
+      })).json();
+      const box = document.getElementById('syncResultBox');
+      box.style.display = 'block';
+      box.textContent = JSON.stringify(res, null, 2);
+      refreshAll();
+    }
+
+    async function loadProcessedEmails() {
+      const rows = await (await fetch('/api/emails?limit=40')).json();
+      document.getElementById('emailsTableBody').innerHTML = rows.map(r => `
+        <tr><td>${esc(r.uid)}</td><td>${esc(r.folder)}</td><td>${esc(r.sender)}</td><td>${esc(r.subject)}</td><td><code>${esc(r.pattern_detected)}</code></td><td>${r.posts_extracted}</td></tr>
+      `).join('') || '<tr><td colspan="6" style="color:#94a3b8;">لا توجد رسائل معالجة بعد.</td></tr>';
+    }
+
+    async function loadConfig() {
+      const c = await (await fetch('/api/config')).json();
+      document.getElementById('cfgTimezone').value = c.schedule_timezone || 'Asia/Riyadh';
+      document.getElementById('cfgPostingTimes').value = (c.posting_times || []).join(',');
+      document.getElementById('cfgMaxPerDay').value = c.max_posts_per_day || 3;
+      document.getElementById('cfgMinGap').value = c.min_gap_minutes || 180;
+      document.getElementById('cfgPollMin').value = c.poll_interval_minutes || 15;
+      document.getElementById('cfgFolders').value = (c.imap_folders || ['INBOX']).join(',');
+      document.getElementById('cfgMediaPref').value = c.media_preference || 'auto';
+      document.getElementById('cfgBackend').value = c.linkedin_backend || 'auto';
+      document.getElementById('cfgAutoComment').checked = !!c.auto_first_comment;
+      document.getElementById('cfgMarkSeen').checked = !!c.mark_emails_seen;
+    }
+
+    async function saveConfig() {
+      const payload = {
+        schedule_timezone: document.getElementById('cfgTimezone').value.trim(),
+        posting_times: document.getElementById('cfgPostingTimes').value.trim(),
+        max_posts_per_day: document.getElementById('cfgMaxPerDay').value,
+        min_gap_minutes: document.getElementById('cfgMinGap').value,
+        poll_interval_minutes: document.getElementById('cfgPollMin').value,
+        imap_folders: document.getElementById('cfgFolders').value.trim(),
+        media_preference: document.getElementById('cfgMediaPref').value,
+        linkedin_backend: document.getElementById('cfgBackend').value,
+        auto_first_comment: document.getElementById('cfgAutoComment').checked ? 'true' : 'false',
+        mark_emails_seen: document.getElementById('cfgMarkSeen').checked ? 'true' : 'false',
+      };
+      const resp = await fetch('/api/config', {
+        method:'PATCH', headers:{'Content-Type':'application/json'}, body:JSON.stringify(payload)
+      });
+      if (resp.ok) showToast('✅ تم حفظ الإعدادات بنجاح');
+      else showToast('❌ تعذر حفظ الإعدادات');
+    }
+
+    async function loadSchedulerStatus() {
+      const s = await (await fetch('/api/scheduler/status')).json();
+      document.getElementById('schedulerInfo').innerHTML = `
+        الحالة: <b>${s.running ? '🟢 يعمل الآن' : '⚪ متوقف'}</b>
+        ${s.running ? ` · وضع: <b>${s.dry_run ? 'Dry-Run' : 'نشر حقيقي'}</b> · فحص Gmail القادم: <code>${esc(s.next_sync || '-')}</code>` : ''}
+      `;
+    }
+
+    async function toggleScheduler() {
+      if (schedulerRunning) await stopScheduler();
+      else await startScheduler(false);
+    }
+
+    async function startScheduler(dryRun) {
+      await fetch(`/api/scheduler/start?dry_run=${dryRun}`, {method:'POST'});
+      showToast(dryRun ? '🧪 تم تشغيل المجدول بوضع التجربة' : '🟢 تم تشغيل المجدول الآلي');
+      loadStats(); loadSchedulerStatus();
+    }
+
+    async function stopScheduler() {
+      await fetch('/api/scheduler/stop', {method:'POST'});
+      showToast('⏹️ تم إيقاف المجدول الآلي');
+      loadStats(); loadSchedulerStatus();
+    }
+
+    async function loadLinkedInStatus() {
+      const s = await (await fetch('/api/linkedin/status')).json();
+      document.getElementById('linkedinStatusBox').innerHTML = `
+        <div class="row" style="gap:16px;">
+          <span>ملف الجلسة: <b>${s.session_exists ? '✅ موجود' : '❌ غير موجود'}</b></span>
+          <span>كوكي <code>li_at</code>: <b>${s.has_li_at ? '✅ متوفر' : '⚠️ غير متوفر'}</b></span>
+          <span>عدد الكوكيز: <b>${s.cookie_count}</b></span>
+          <span>بيانات الدخول في البيئة: <b>${s.credentials_configured ? '✅ مضبوطة' : '❌ ناقصة'}</b></span>
+        </div>
+      `;
+    }
+
+    async function checkLinkedIn() {
+      showToast('🔍 جاري التحقق من جلسة LinkedIn...');
+      const res = await (await fetch('/api/linkedin/check', {method:'POST'})).json();
+      const box = document.getElementById('linkedinCheckOut');
+      box.style.display = 'block';
+      box.textContent = (res.ok ? '✅ ' : '⚠️ ') + res.message;
+      loadLinkedInStatus(); loadStats();
+    }
+
+    async function importCookie() {
+      const raw = document.getElementById('cookieInput').value.trim();
+      if (!raw) { showToast('⚠️ الصق قيمة الكوكي أولاً'); return; }
+      const resp = await fetch('/api/linkedin/import-cookie', {
+        method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({cookie: raw})
+      });
+      if (resp.ok) {
+        document.getElementById('cookieInput').value = '';
+        showToast('✅ تم حفظ جلسة LinkedIn بنجاح');
+        loadLinkedInStatus(); loadStats();
+      } else {
+        showToast('❌ فشل الاستيراد: ' + (await resp.text()));
+      }
+    }
+
+    async function loadSyncRuns() {
+      const runs = await (await fetch('/api/sync-runs')).json();
+      document.getElementById('syncRunsBody').innerHTML = runs.map(r => `
+        <tr><td>#${r.id}</td><td>${esc(r.started_at)}</td><td>${esc(r.finished_at)}</td><td>${r.emails_processed}</td><td>${r.posts_scheduled}</td><td>${r.posts_skipped_duplicate}</td><td>${r.media_files_saved}</td><td>${(r.errors||[]).length}</td></tr>
+      `).join('') || '<tr><td colspan="8" style="color:#94a3b8;">لا توجد دورات مزامنة مسجلة بعد.</td></tr>';
+    }
+
+    function refreshAll() { loadStats(); loadSenders(); loadPosts(); }
+    refreshAll();
+  </script>
+</body>
+</html>

@@ -1,4 +1,4 @@
-"""SQLite database storage for monitored senders, processed emails, and scheduled LinkedIn posts."""
+"""SQLite database storage for monitored senders, settings, processed emails, and scheduled LinkedIn posts."""
 
 from __future__ import annotations
 
@@ -10,11 +10,14 @@ from pathlib import Path
 from typing import Iterable, Iterator, Optional
 
 from linked_suite.models import (
+    AttachMode,
     ExtractedPost,
     PostStatus,
+    ProcessedEmailRecord,
     RawEmail,
     ScheduledPostRecord,
     SenderRecord,
+    SyncRunRecord,
 )
 
 
@@ -23,6 +26,12 @@ def _utc_now_iso() -> str:
 
 
 SCHEMA_SQL = """
+CREATE TABLE IF NOT EXISTS app_settings (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS senders (
     email TEXT PRIMARY KEY,
     name TEXT NOT NULL DEFAULT '',
@@ -57,6 +66,7 @@ CREATE TABLE IF NOT EXISTS scheduled_posts (
     hashtags TEXT NOT NULL DEFAULT '[]',
     media_paths TEXT NOT NULL DEFAULT '[]',
     document_path TEXT,
+    attach_mode TEXT NOT NULL DEFAULT 'auto',
     content_hash TEXT NOT NULL,
     source_pattern TEXT NOT NULL DEFAULT '',
     status TEXT NOT NULL DEFAULT 'scheduled',
@@ -116,6 +126,42 @@ class Database:
     def _init_schema(self) -> None:
         with self._connect() as conn:
             conn.executescript(SCHEMA_SQL)
+            # Safe forward migration for existing DBs created before attach_mode column existed
+            cols = {r["name"] for r in conn.execute("PRAGMA table_info(scheduled_posts)").fetchall()}
+            if "attach_mode" not in cols:
+                conn.execute(
+                    "ALTER TABLE scheduled_posts ADD COLUMN attach_mode TEXT NOT NULL DEFAULT 'auto'"
+                )
+
+    # ------------------------------------------------------------------
+    # Persistent runtime settings
+    # ------------------------------------------------------------------
+    def get_all_settings(self) -> dict[str, str]:
+        with self._connect() as conn:
+            rows = conn.execute("SELECT key, value FROM app_settings").fetchall()
+        return {r["key"]: r["value"] for r in rows}
+
+    def get_setting(self, key: str, default: Optional[str] = None) -> Optional[str]:
+        with self._connect() as conn:
+            row = conn.execute("SELECT value FROM app_settings WHERE key = ?", (key,)).fetchone()
+        return row["value"] if row else default
+
+    def set_setting(self, key: str, value: str) -> None:
+        now = _utc_now_iso()
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO app_settings (key, value, updated_at)
+                VALUES (?, ?, ?)
+                ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
+                """,
+                (key.strip(), str(value), now),
+            )
+
+    def delete_setting(self, key: str) -> bool:
+        with self._connect() as conn:
+            cur = conn.execute("DELETE FROM app_settings WHERE key = ?", (key.strip(),))
+            return cur.rowcount > 0
 
     # ------------------------------------------------------------------
     # Senders management
@@ -229,6 +275,27 @@ class Database:
             )
             return int(cur.lastrowid)
 
+    def list_processed_emails(self, limit: int = 50) -> list[ProcessedEmailRecord]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM processed_emails ORDER BY id DESC LIMIT ?", (limit,)
+            ).fetchall()
+        return [
+            ProcessedEmailRecord(
+                id=int(r["id"]),
+                uid=str(r["uid"]),
+                message_id=r["message_id"],
+                folder=r["folder"],
+                sender=r["sender"],
+                subject=r["subject"],
+                email_date=r["email_date"],
+                pattern_detected=r["pattern_detected"],
+                posts_extracted=int(r["posts_extracted"]),
+                processed_at=r["processed_at"],
+            )
+            for r in rows
+        ]
+
     # ------------------------------------------------------------------
     # Scheduled posts queue
     # ------------------------------------------------------------------
@@ -255,9 +322,9 @@ class Database:
                 """
                 INSERT INTO scheduled_posts (
                     email_record_id, sender, subject, post_index, title, content,
-                    first_comment, hashtags, media_paths, document_path, content_hash,
-                    source_pattern, status, scheduled_at, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    first_comment, hashtags, media_paths, document_path, attach_mode,
+                    content_hash, source_pattern, status, scheduled_at, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     email_record_id,
@@ -270,6 +337,7 @@ class Database:
                     json.dumps(post.hashtags, ensure_ascii=False),
                     json.dumps(post.media_paths, ensure_ascii=False),
                     post.document_path,
+                    post.attach_mode.value,
                     post.content_hash,
                     post.source_pattern,
                     status.value,
@@ -291,6 +359,7 @@ class Database:
         self,
         status: Optional[PostStatus | str] = None,
         sender: Optional[str] = None,
+        search: Optional[str] = None,
         limit: int = 200,
     ) -> list[ScheduledPostRecord]:
         clauses: list[str] = []
@@ -302,6 +371,10 @@ class Database:
         if sender:
             clauses.append("sender = ?")
             params.append(sender.strip().lower())
+        if search and search.strip():
+            q = f"%{search.strip()}%"
+            clauses.append("(title LIKE ? OR content LIKE ? OR subject LIKE ?)")
+            params.extend([q, q, q])
         sql = "SELECT * FROM scheduled_posts"
         if clauses:
             sql += " WHERE " + " AND ".join(clauses)
@@ -341,6 +414,8 @@ class Database:
         title: Optional[str] = None,
         scheduled_at: Optional[str] = None,
         status: Optional[PostStatus] = None,
+        attach_mode: Optional[AttachMode] = None,
+        reset_retries: bool = False,
     ) -> Optional[ScheduledPostRecord]:
         updates: list[str] = []
         params: list = []
@@ -359,6 +434,12 @@ class Database:
         if status is not None:
             updates.append("status = ?")
             params.append(status.value)
+        if attach_mode is not None:
+            updates.append("attach_mode = ?")
+            params.append(attach_mode.value)
+        if reset_retries:
+            updates.append("retry_count = 0")
+            updates.append("last_error = ''")
         if not updates:
             return self.get_post(post_id)
 
@@ -482,8 +563,32 @@ class Database:
                 ),
             )
 
+    def list_sync_runs(self, limit: int = 30) -> list[SyncRunRecord]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM sync_runs ORDER BY id DESC LIMIT ?", (limit,)
+            ).fetchall()
+        return [
+            SyncRunRecord(
+                id=int(r["id"]),
+                started_at=r["started_at"],
+                finished_at=r["finished_at"],
+                emails_processed=int(r["emails_processed"]),
+                posts_scheduled=int(r["posts_scheduled"]),
+                posts_skipped_duplicate=int(r["posts_skipped_duplicate"]),
+                media_files_saved=int(r["media_files_saved"]),
+                errors=json.loads(r["errors"] or "[]"),
+            )
+            for r in rows
+        ]
+
     @staticmethod
     def _row_to_post(row: sqlite3.Row) -> ScheduledPostRecord:
+        attach_mode_raw = row["attach_mode"] if "attach_mode" in row.keys() else "auto"
+        try:
+            attach_mode = AttachMode(attach_mode_raw)
+        except ValueError:
+            attach_mode = AttachMode.AUTO
         return ScheduledPostRecord(
             id=int(row["id"]),
             email_record_id=row["email_record_id"],
@@ -496,6 +601,7 @@ class Database:
             hashtags=json.loads(row["hashtags"] or "[]"),
             media_paths=json.loads(row["media_paths"] or "[]"),
             document_path=row["document_path"],
+            attach_mode=attach_mode,
             content_hash=row["content_hash"],
             source_pattern=row["source_pattern"],
             status=PostStatus(row["status"]),

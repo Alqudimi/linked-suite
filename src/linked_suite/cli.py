@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import shutil
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
@@ -14,13 +15,15 @@ from rich.panel import Panel
 from rich.table import Table
 
 from linked_suite import __version__
-from linked_suite.config import Settings, load_settings
+from linked_suite.config import MUTABLE_SETTING_KEYS, Settings, load_settings
 from linked_suite.gmail.fetcher import GmailFetcher
+from linked_suite.gmail.text_utils import compute_content_hash, extract_hashtags, safe_filename
 from linked_suite.linkedin.factory import create_publisher
 from linked_suite.linkedin.playwright_publisher import PlaywrightLinkedInPublisher
-from linked_suite.models import PostStatus
+from linked_suite.models import AttachMode, ExtractedPost, PostStatus
 from linked_suite.scheduler.daemon import SuiteDaemon
 from linked_suite.scheduler.pipeline import IngestionPipeline
+from linked_suite.scheduler.slot_allocator import SlotAllocator
 from linked_suite.storage.db import Database
 
 app = typer.Typer(
@@ -29,12 +32,14 @@ app = typer.Typer(
     no_args_is_help=True,
 )
 senders_app = typer.Typer(help="Manage monitored Gmail sender addresses.")
-queue_app = typer.Typer(help="Inspect and manage scheduled LinkedIn posts.")
-linkedin_app = typer.Typer(help="Verify or log in to LinkedIn.")
+queue_app = typer.Typer(help="Inspect, create, edit, and manage scheduled LinkedIn posts.")
+linkedin_app = typer.Typer(help="Manage and verify LinkedIn authentication sessions.")
+config_app = typer.Typer(help="View and update persistent runtime schedule & system settings.")
 
 app.add_typer(senders_app, name="senders")
 app.add_typer(queue_app, name="queue")
 app.add_typer(linkedin_app, name="linkedin")
+app.add_typer(config_app, name="config")
 
 console = Console()
 
@@ -46,6 +51,7 @@ def _bootstrap(env_file: Optional[Path] = None, verbose: bool = False) -> tuple[
     )
     settings = load_settings(env_file=env_file)
     db = Database(settings.database_path, seed_senders=settings.default_senders)
+    settings.apply_overrides(db.get_all_settings())
     return settings, db
 
 
@@ -60,6 +66,13 @@ def _format_local_time(iso_utc: str, tz_name: str) -> str:
         return local_dt.strftime("%Y-%m-%d %H:%M %Z")
     except Exception:
         return iso_utc
+
+
+def _parse_local_datetime(when: str, tz_name: str) -> str:
+    dt = datetime.fromisoformat(when.strip().replace(" ", "T").replace("Z", "+00:00"))
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=ZoneInfo(tz_name))
+    return dt.astimezone(timezone.utc).isoformat()
 
 
 @app.command()
@@ -132,7 +145,7 @@ def stats(
     env_file: Optional[Path] = typer.Option(None, "--env"),
 ) -> None:
     """Show current linked-suite queue and ingestion statistics."""
-    settings, db = _bootstrap(env_file)
+    _, db = _bootstrap(env_file)
     st = db.get_stats()
     table = Table(title="linked-suite Statistics")
     table.add_column("Metric", style="bold")
@@ -140,6 +153,49 @@ def stats(
     for k, v in st.items():
         table.add_row(k, str(v))
     console.print(table)
+
+
+# ------------------------------------------------------------------
+# Persistent Config subcommands
+# ------------------------------------------------------------------
+@config_app.command("show")
+def config_show(env_file: Optional[Path] = typer.Option(None, "--env")) -> None:
+    """Display active non-secret runtime settings."""
+    settings, _ = _bootstrap(env_file)
+    table = Table(title="Active linked-suite Configuration")
+    table.add_column("Key", style="cyan")
+    table.add_column("Value")
+    for k, v in settings.public_dict().items():
+        table.add_row(k, str(v))
+    console.print(table)
+
+
+@config_app.command("set")
+def config_set(
+    key: str = typer.Argument(..., help=f"One of: {', '.join(MUTABLE_SETTING_KEYS)}"),
+    value: str = typer.Argument(..., help="New setting value"),
+    env_file: Optional[Path] = typer.Option(None, "--env"),
+) -> None:
+    """Persist a runtime configuration override into SQLite."""
+    if key not in MUTABLE_SETTING_KEYS:
+        console.print(f"[red]Unknown or immutable key {key!r}.[/red] Allowed: {', '.join(MUTABLE_SETTING_KEYS)}")
+        raise typer.Exit(1)
+    _, db = _bootstrap(env_file)
+    db.set_setting(key, value)
+    console.print(f"[green]Updated setting:[/green] {key} = {value}")
+
+
+@config_app.command("reset")
+def config_reset(
+    key: str = typer.Argument(..., help="Setting key to reset to .env/default"),
+    env_file: Optional[Path] = typer.Option(None, "--env"),
+) -> None:
+    """Remove a SQLite override so a setting reverts to .env / default."""
+    _, db = _bootstrap(env_file)
+    if db.delete_setting(key):
+        console.print(f"[yellow]Reset setting:[/yellow] {key}")
+    else:
+        console.print(f"[dim]No custom override found for {key}.[/dim]")
 
 
 # ------------------------------------------------------------------
@@ -180,8 +236,7 @@ def senders_remove(
 ) -> None:
     """Remove a sender from the monitored list."""
     _, db = _bootstrap(env_file)
-    ok = db.remove_sender(email)
-    if ok:
+    if db.remove_sender(email):
         console.print(f"[yellow]Removed sender:[/yellow] {email}")
     else:
         console.print(f"[red]Sender not found:[/red] {email}")
@@ -214,12 +269,13 @@ def senders_disable(email: str, env_file: Optional[Path] = typer.Option(None, "-
 def queue_list(
     status: Optional[str] = typer.Option(None, "--status", help="Filter by status (scheduled|published|failed|draft|cancelled)"),
     sender: Optional[str] = typer.Option(None, "--sender", help="Filter by sender email"),
+    search: Optional[str] = typer.Option(None, "--search", "-q", help="Search text in title/content"),
     limit: int = typer.Option(30, "--limit", "-n"),
     env_file: Optional[Path] = typer.Option(None, "--env"),
 ) -> None:
     """List scheduled/processed posts in the queue."""
     settings, db = _bootstrap(env_file)
-    posts = db.list_posts(status=status, sender=sender, limit=limit)
+    posts = db.list_posts(status=status, sender=sender, search=search, limit=limit)
     table = Table(title=f"LinkedIn Publishing Queue ({len(posts)} shown)")
     table.add_column("ID", justify="right", style="bold")
     table.add_column("Status")
@@ -256,7 +312,7 @@ def queue_show(
     post_id: int = typer.Argument(..., help="Post ID"),
     env_file: Optional[Path] = typer.Option(None, "--env"),
 ) -> None:
-    """Show full details, media paths, and first comment of a scheduled post."""
+    """Show full details, media paths, attach mode, and first comment of a scheduled post."""
     settings, db = _bootstrap(env_file)
     post = db.get_post(post_id)
     if not post:
@@ -264,7 +320,8 @@ def queue_show(
         raise typer.Exit(1)
 
     meta = (
-        f"[bold]ID:[/bold] {post.id} | [bold]Status:[/bold] {post.status.value} | [bold]Pattern:[/bold] {post.source_pattern}\n"
+        f"[bold]ID:[/bold] {post.id} | [bold]Status:[/bold] {post.status.value} | "
+        f"[bold]Mode:[/bold] {post.attach_mode.value} | [bold]Pattern:[/bold] {post.source_pattern}\n"
         f"[bold]Sender:[/bold] {post.sender}\n"
         f"[bold]Subject:[/bold] {post.subject}\n"
         f"[bold]Scheduled At:[/bold] {_format_local_time(post.scheduled_at, settings.schedule_timezone)}\n"
@@ -273,8 +330,101 @@ def queue_show(
         f"[bold]First Comment:[/bold] {post.first_comment or 'None'}\n"
         f"[bold]Hashtags:[/bold] {' '.join(post.hashtags) or 'None'}"
     )
+    if post.last_error:
+        meta += f"\n[bold red]Last Error:[/bold red] {post.last_error}"
     console.print(Panel(meta, title=f"Post #{post.id}: {post.title}", border_style="cyan"))
     console.print(Panel(post.content, title="Post Content", border_style="green"))
+
+
+@queue_app.command("create")
+def queue_create(
+    content: str = typer.Option(..., "--content", "-c", help="Post text content"),
+    title: str = typer.Option("", "--title", "-t", help="Optional post title"),
+    first_comment: str = typer.Option("", "--first-comment", help="Optional automatic first comment"),
+    media: Optional[Path] = typer.Option(None, "--media", "-m", help="Optional image/video file to attach"),
+    document: Optional[Path] = typer.Option(None, "--document", "-d", help="Optional PDF document to attach"),
+    when: Optional[str] = typer.Option(None, "--when", help="Optional schedule time (YYYY-MM-DD HH:MM)"),
+    attach_mode: AttachMode = typer.Option(AttachMode.AUTO, "--attach-mode"),
+    env_file: Optional[Path] = typer.Option(None, "--env"),
+) -> None:
+    """Manually create and schedule a LinkedIn post."""
+    settings, db = _bootstrap(env_file)
+    manual_dir = settings.media_dir / "manual"
+    manual_dir.mkdir(parents=True, exist_ok=True)
+
+    media_paths: list[str] = []
+    if media:
+        if not media.is_file():
+            console.print(f"[red]Media file not found:[/red] {media}")
+            raise typer.Exit(1)
+        dest = manual_dir / f"{datetime.now(timezone.utc).strftime('%Y%m%d_%H%M%S')}_{safe_filename(media.name)}"
+        shutil.copy2(media, dest)
+        media_paths.append(str(dest.resolve()))
+
+    doc_path: Optional[str] = None
+    if document:
+        if not document.is_file():
+            console.print(f"[red]Document file not found:[/red] {document}")
+            raise typer.Exit(1)
+        dest = manual_dir / f"{datetime.now(timezone.utc).strftime('%Y%m%d_%H%M%S')}_{safe_filename(document.name)}"
+        shutil.copy2(document, dest)
+        doc_path = str(dest.resolve())
+
+    if when:
+        slot_iso = _parse_local_datetime(when, settings.schedule_timezone)
+    else:
+        allocator = SlotAllocator(
+            posting_times=settings.posting_times,
+            timezone_name=settings.schedule_timezone,
+            min_gap_minutes=settings.min_gap_minutes,
+            max_posts_per_day=settings.max_posts_per_day,
+        )
+        slot_iso = allocator.allocate_next_slots(1, existing_utc_isos=db.get_scheduled_timestamps())[0]
+
+    saved = db.add_scheduled_post(
+        post=ExtractedPost(
+            post_index=1,
+            title=title or content.splitlines()[0][:60],
+            content=content.strip(),
+            first_comment=first_comment.strip(),
+            hashtags=extract_hashtags(content),
+            media_paths=media_paths,
+            document_path=doc_path,
+            attach_mode=attach_mode,
+            content_hash=compute_content_hash(content),
+            source_pattern="manual",
+        ),
+        sender="manual@local",
+        subject=title or "Manual Post",
+        scheduled_at=slot_iso,
+    )
+    console.print(
+        f"[green]Created post #{saved.id}[/green] scheduled for {_format_local_time(saved.scheduled_at, settings.schedule_timezone)}"
+    )
+
+
+@queue_app.command("edit")
+def queue_edit(
+    post_id: int,
+    title: Optional[str] = typer.Option(None, "--title"),
+    content: Optional[str] = typer.Option(None, "--content"),
+    first_comment: Optional[str] = typer.Option(None, "--first-comment"),
+    attach_mode: Optional[AttachMode] = typer.Option(None, "--attach-mode"),
+    env_file: Optional[Path] = typer.Option(None, "--env"),
+) -> None:
+    """Edit title, body, first comment, or attach mode of a queued post."""
+    _, db = _bootstrap(env_file)
+    updated = db.update_post_content(
+        post_id=post_id,
+        title=title,
+        content=content,
+        first_comment=first_comment,
+        attach_mode=attach_mode,
+    )
+    if not updated:
+        console.print(f"[red]Post #{post_id} not found.[/red]")
+        raise typer.Exit(1)
+    console.print(f"[green]Updated post #{post_id}.[/green]")
 
 
 @queue_app.command("reschedule")
@@ -286,10 +436,7 @@ def queue_reschedule(
     """Reschedule a post to a specific date and time."""
     settings, db = _bootstrap(env_file)
     try:
-        dt = datetime.fromisoformat(when.replace(" ", "T"))
-        if dt.tzinfo is None:
-            dt = dt.replace(tzinfo=ZoneInfo(settings.schedule_timezone))
-        utc_iso = dt.astimezone(timezone.utc).isoformat()
+        utc_iso = _parse_local_datetime(when, settings.schedule_timezone)
     except Exception as exc:
         console.print(f"[red]Invalid datetime {when!r}: {exc}[/red]")
         raise typer.Exit(1)
@@ -300,6 +447,26 @@ def queue_reschedule(
         raise typer.Exit(1)
     console.print(
         f"[green]Rescheduled post #{post_id}[/green] to {_format_local_time(utc_iso, settings.schedule_timezone)}"
+    )
+
+
+@queue_app.command("retry")
+def queue_retry(post_id: int, env_file: Optional[Path] = typer.Option(None, "--env")) -> None:
+    """Reset retry count and re-schedule a failed or cancelled post into the next free slot."""
+    settings, db = _bootstrap(env_file)
+    if not db.get_post(post_id):
+        console.print(f"[red]Post #{post_id} not found.[/red]")
+        raise typer.Exit(1)
+    allocator = SlotAllocator(
+        posting_times=settings.posting_times,
+        timezone_name=settings.schedule_timezone,
+        min_gap_minutes=settings.min_gap_minutes,
+        max_posts_per_day=settings.max_posts_per_day,
+    )
+    slot_iso = allocator.allocate_next_slots(1, existing_utc_isos=db.get_scheduled_timestamps())[0]
+    db.update_post_content(post_id, scheduled_at=slot_iso, status=PostStatus.SCHEDULED, reset_retries=True)
+    console.print(
+        f"[green]Re-queued post #{post_id}[/green] for {_format_local_time(slot_iso, settings.schedule_timezone)}"
     )
 
 
@@ -381,6 +548,19 @@ def run(
 # ------------------------------------------------------------------
 # LinkedIn session commands
 # ------------------------------------------------------------------
+@linkedin_app.command("status")
+def linkedin_status(env_file: Optional[Path] = typer.Option(None, "--env")) -> None:
+    """Show local LinkedIn session file and credential readiness without launching a browser."""
+    settings, _ = _bootstrap(env_file)
+    info = PlaywrightLinkedInPublisher(settings).session_status()
+    table = Table(title="LinkedIn Session Status")
+    table.add_column("Field", style="cyan")
+    table.add_column("Value")
+    for k, v in info.items():
+        table.add_row(k, str(v))
+    console.print(table)
+
+
 @linkedin_app.command("check")
 def linkedin_check(
     env_file: Optional[Path] = typer.Option(None, "--env"),
@@ -424,7 +604,7 @@ def linkedin_login(
 
 @linkedin_app.command("import-cookie")
 def linkedin_import_cookie(
-    li_at: str = typer.Argument(..., help="Your LinkedIn `li_at` session cookie value"),
+    li_at: str = typer.Argument(..., help="Your LinkedIn `li_at` session cookie value or JSON cookie array"),
     env_file: Optional[Path] = typer.Option(None, "--env"),
 ) -> None:
     """Save a LinkedIn `li_at` browser cookie into data/linkedin_session.json for headless publishing."""
@@ -441,15 +621,22 @@ def linkedin_import_cookie(
 def web(
     host: Optional[str] = typer.Option(None, "--host"),
     port: Optional[int] = typer.Option(None, "--port"),
+    with_scheduler: bool = typer.Option(False, "--with-scheduler/--no-scheduler", help="Auto-start background Gmail sync & LinkedIn scheduler inside the web server"),
+    dry_run: bool = typer.Option(False, "--dry-run", help="If --with-scheduler is set, run scheduler in dry-run mode"),
     env_file: Optional[Path] = typer.Option(None, "--env"),
 ) -> None:
-    """Start the Arabic/English RTL Web Dashboard (FastAPI + Uvicorn)."""
+    """Start the Arabic/English RTL Web Dashboard & REST API (FastAPI + Uvicorn)."""
     import uvicorn
 
     from linked_suite.web.app import create_app
 
     settings, db = _bootstrap(env_file)
-    fastapi_app = create_app(settings=settings, db=db)
+    fastapi_app = create_app(
+        settings=settings,
+        db=db,
+        start_scheduler=with_scheduler,
+        scheduler_dry_run=dry_run,
+    )
     uvicorn.run(
         fastapi_app,
         host=host or settings.web_host,

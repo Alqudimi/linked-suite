@@ -52,13 +52,14 @@ _DEVTLAKS_SEPARATOR_RE = re.compile(
 )
 
 # Multi-post header boundary regex covering all observed Arabic & English heading styles
-# (including optional leading RTL PDF punctuation such as `!` or `:`)
+# (including optional leading RTL PDF punctuation or wrapped RTL title fragments before `المنشور الثاني:`)
 _POST_HEADER_RE = re.compile(
     r"(?im)^[ \t]*(?:[#*_📌🔧🚀✨💡📝\-—–!؟:،.]{0,6}\s*)"
     r"(?:"
     r"(?:منشور\s+(?:LinkedIn|لينكد\s*إن|لينكدإن)\s*(?:رقم\s*)?(?P<idx_ar_li>\d+))"
     r"|(?:(?P<idx_ar_li_pre>\d+)\s+منشور\s+(?:LinkedIn|لينكد\s*إن|لينكدإن))"
-    r"|(?:المنشور\s+(?P<ord_ar>الأول|الاول|األول|الأولى|الثاني|الثانية|الثالث|الثالثة|الرابع|الرابعة|الخامس|الخامسة|السادس))"
+    r"|(?:(?P<rtl_pre>[^\n]{1,35}\s+)?المنشور\s+(?P<ord_ar>الأول|الاول|األول|الأولى|الثاني|الثانية|الثالث|الثالثة|الرابع|الرابعة|الخامس|الخامسة|السادس)(?=\s*[:\-—–]|$))"
+    r"|(?:المنشور\s+(?P<ord_ar_nocolon>الأول|الاول|األول|الأولى|الثاني|الثانية|الثالث|الثالثة|الرابع|الرابعة|الخامس|الخامسة|السادس))"
     r"|(?:(?:المنشور|البوست)\s*(?:رقم\s*)?(?P<idx_ar>\d+))"
     r"|(?:Post\s*#?(?P<idx_en>\d+))"
     r")"
@@ -124,7 +125,7 @@ def _extract_header_index(match: re.Match, fallback_idx: int) -> int:
         val = match.group(grp)
         if val:
             return int(val)
-    ord_ar = match.group("ord_ar")
+    ord_ar = match.group("ord_ar") or match.group("ord_ar_nocolon")
     if ord_ar and ord_ar in _ARABIC_ORDINALS:
         return _ARABIC_ORDINALS[ord_ar]
     return fallback_idx

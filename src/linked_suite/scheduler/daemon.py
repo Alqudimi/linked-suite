@@ -1,11 +1,16 @@
-"""Continuous automated scheduler daemon combining Gmail polling & LinkedIn publishing."""
+"""Continuous automated scheduler daemon combining Gmail polling & LinkedIn publishing.
+
+Supports both blocking CLI execution (`run_forever`) and non-blocking background execution
+(`start_background` / `stop_background`) for integration inside the FastAPI Web Dashboard.
+"""
 
 from __future__ import annotations
 
 import logging
 from datetime import datetime, timedelta, timezone
-from typing import Optional
+from typing import Any, Optional
 
+from apscheduler.schedulers.background import BackgroundScheduler
 from apscheduler.schedulers.blocking import BlockingScheduler
 
 from linked_suite.config import Settings
@@ -29,10 +34,16 @@ class SuiteDaemon:
         self.settings = settings
         self.db = db
         self.dry_run = dry_run
-        self.pipeline = IngestionPipeline(settings=settings, db=db)
+        self._bg_scheduler: Optional[BackgroundScheduler] = None
+
+    def _build_pipeline(self) -> IngestionPipeline:
+        # Refresh persisted runtime settings before every sync cycle
+        self.settings.apply_overrides(self.db.get_all_settings())
+        return IngestionPipeline(settings=self.settings, db=self.db)
 
     def publish_post(self, post: ScheduledPostRecord) -> PublishResult:
         """Publish a single scheduled post and update its database status."""
+        self.settings.apply_overrides(self.db.get_all_settings())
         publisher = create_publisher(self.settings, dry_run=self.dry_run)
         if not self.dry_run:
             self.db.mark_publishing(post.id)
@@ -84,7 +95,7 @@ class SuiteDaemon:
 
     def run_sync_job(self) -> None:
         logger.info("Running scheduled Gmail sync job...")
-        summary = self.pipeline.sync(dry_run=self.dry_run)
+        summary = self._build_pipeline().sync(dry_run=self.dry_run)
         logger.info(
             "Gmail sync finished: processed=%d emails, scheduled=%d posts, duplicates=%d, media=%d",
             summary.emails_processed,
@@ -93,18 +104,15 @@ class SuiteDaemon:
             summary.media_files_saved,
         )
 
-    def run_forever(self, poll_minutes: Optional[int] = None, sync_on_start: bool = True) -> None:
-        """Start the blocking APScheduler daemon."""
-        interval = poll_minutes or self.settings.poll_interval_minutes
-        scheduler = BlockingScheduler(timezone=self.settings.schedule_timezone)
-
+    def _register_jobs(self, scheduler, poll_minutes: int) -> None:
         scheduler.add_job(
             self.run_sync_job,
             trigger="interval",
-            minutes=max(1, interval),
+            minutes=max(1, poll_minutes),
             id="gmail_sync_job",
             max_instances=1,
             coalesce=True,
+            replace_existing=True,
         )
         scheduler.add_job(
             self.publish_due_posts,
@@ -113,7 +121,55 @@ class SuiteDaemon:
             id="linkedin_publish_job",
             max_instances=1,
             coalesce=True,
+            replace_existing=True,
         )
+
+    def start_background(self, poll_minutes: Optional[int] = None) -> dict[str, Any]:
+        """Start the non-blocking background scheduler (used by Web Dashboard)."""
+        self.settings.apply_overrides(self.db.get_all_settings())
+        interval = poll_minutes or self.settings.poll_interval_minutes
+        if self._bg_scheduler and self._bg_scheduler.running:
+            return self.status()
+        self._bg_scheduler = BackgroundScheduler(timezone=self.settings.schedule_timezone)
+        self._register_jobs(self._bg_scheduler, interval)
+        self._bg_scheduler.start()
+        logger.info("Background scheduler started (poll every %d min)", interval)
+        return self.status()
+
+    def stop_background(self) -> dict[str, Any]:
+        """Stop the non-blocking background scheduler."""
+        if self._bg_scheduler and self._bg_scheduler.running:
+            self._bg_scheduler.shutdown(wait=False)
+            logger.info("Background scheduler stopped.")
+        self._bg_scheduler = None
+        return self.status()
+
+    def status(self) -> dict[str, Any]:
+        """Return live status and next run times for the background scheduler."""
+        running = bool(self._bg_scheduler and self._bg_scheduler.running)
+        next_sync = None
+        next_publish = None
+        if running and self._bg_scheduler:
+            sync_job = self._bg_scheduler.get_job("gmail_sync_job")
+            pub_job = self._bg_scheduler.get_job("linkedin_publish_job")
+            if sync_job and sync_job.next_run_time:
+                next_sync = sync_job.next_run_time.isoformat()
+            if pub_job and pub_job.next_run_time:
+                next_publish = pub_job.next_run_time.isoformat()
+        return {
+            "running": running,
+            "dry_run": self.dry_run,
+            "poll_interval_minutes": self.settings.poll_interval_minutes,
+            "next_sync": next_sync,
+            "next_publish_check": next_publish,
+        }
+
+    def run_forever(self, poll_minutes: Optional[int] = None, sync_on_start: bool = True) -> None:
+        """Start the blocking APScheduler daemon."""
+        self.settings.apply_overrides(self.db.get_all_settings())
+        interval = poll_minutes or self.settings.poll_interval_minutes
+        scheduler = BlockingScheduler(timezone=self.settings.schedule_timezone)
+        self._register_jobs(scheduler, interval)
 
         if sync_on_start:
             self.run_sync_job()

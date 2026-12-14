@@ -19,6 +19,13 @@ class PostStatus(str, Enum):
     CANCELLED = "cancelled"
 
 
+class AttachMode(str, Enum):
+    AUTO = "auto"
+    IMAGE = "image"
+    DOCUMENT = "document"
+    TEXT_ONLY = "text_only"
+
+
 class AttachmentData(BaseModel):
     """Represents a raw email attachment before/after saving to disk."""
 
@@ -57,6 +64,7 @@ class ExtractedPost(BaseModel):
     hashtags: list[str] = Field(default_factory=list)
     media_paths: list[str] = Field(default_factory=list)
     document_path: Optional[str] = None
+    attach_mode: AttachMode = AttachMode.AUTO
     content_hash: str = ""
     source_pattern: str = "generic"
 
@@ -69,6 +77,34 @@ class SenderRecord(BaseModel):
     enabled: bool = True
     notes: str = ""
     added_at: str = ""
+
+
+class ProcessedEmailRecord(BaseModel):
+    """Audit record of a processed Gmail email."""
+
+    id: int
+    uid: str
+    message_id: str = ""
+    folder: str = "INBOX"
+    sender: str
+    subject: str = ""
+    email_date: str = ""
+    pattern_detected: str = ""
+    posts_extracted: int = 0
+    processed_at: str = ""
+
+
+class SyncRunRecord(BaseModel):
+    """Audit record of a Gmail ingestion sync run."""
+
+    id: int
+    started_at: str
+    finished_at: str
+    emails_processed: int = 0
+    posts_scheduled: int = 0
+    posts_skipped_duplicate: int = 0
+    media_files_saved: int = 0
+    errors: list[str] = Field(default_factory=list)
 
 
 class ScheduledPostRecord(BaseModel):
@@ -85,6 +121,7 @@ class ScheduledPostRecord(BaseModel):
     hashtags: list[str] = Field(default_factory=list)
     media_paths: list[str] = Field(default_factory=list)
     document_path: Optional[str] = None
+    attach_mode: AttachMode = AttachMode.AUTO
     content_hash: str = ""
     source_pattern: str = ""
     status: PostStatus = PostStatus.SCHEDULED
@@ -116,6 +153,7 @@ class PublishResult(BaseModel):
     backend: str = "playwright"
     message: str = ""
     error: str = ""
+    screenshot_path: Optional[str] = None
 
 
 class SyncSummary(BaseModel):

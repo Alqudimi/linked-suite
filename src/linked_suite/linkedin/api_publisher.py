@@ -113,8 +113,9 @@ class ApiLinkedInPublisher(BaseLinkedInPublisher):
                     "isReshareDisabledByAuthor": False,
                 }
 
-                media_files = post.existing_media_files()
-                doc_file = post.existing_document_file()
+                from linked_suite.linkedin.playwright_publisher import _resolve_attachment_choice
+
+                media_files, doc_file = _resolve_attachment_choice(post, self.settings.media_preference)
 
                 if media_files:
                     img_urn = self._upload_image(client, media_files[0])

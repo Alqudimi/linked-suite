@@ -51,6 +51,7 @@ class DryRunPublisher(BaseLinkedInPublisher):
         summary = (
             f"Validated post #{post.id} ({len(post.content)} chars, "
             f"{len(media)} media file(s), doc={'yes' if doc else 'no'}, "
+            f"attach_mode={post.attach_mode.value}, "
             f"first_comment={'yes' if post.first_comment else 'no'})"
         )
         return PublishResult(

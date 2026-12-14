@@ -1,22 +1,35 @@
-"""FastAPI Web Dashboard & JSON API for managing senders, Gmail sync, media previews, and scheduled posts."""
+"""FastAPI Web Dashboard & REST API for managing senders, Gmail sync, settings, LinkedIn sessions, and scheduled posts."""
 
 from __future__ import annotations
 
+from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Optional
+from typing import Any, Optional
 from zoneinfo import ZoneInfo
 
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import FastAPI, File, Form, HTTPException, Query, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse
 from pydantic import BaseModel
 
 from linked_suite import __version__
-from linked_suite.config import Settings, load_settings
-from linked_suite.models import PostStatus
+from linked_suite.config import MUTABLE_SETTING_KEYS, Settings, load_settings
+from linked_suite.gmail.fetcher import GmailFetcher
+from linked_suite.gmail.text_utils import (
+    compute_content_hash,
+    detect_file_kind,
+    extract_hashtags,
+    safe_filename,
+)
+from linked_suite.linkedin.factory import create_publisher
+from linked_suite.linkedin.playwright_publisher import PlaywrightLinkedInPublisher
+from linked_suite.models import AttachMode, ExtractedPost, PostStatus
 from linked_suite.scheduler.daemon import SuiteDaemon
 from linked_suite.scheduler.pipeline import IngestionPipeline
+from linked_suite.scheduler.slot_allocator import SlotAllocator
 from linked_suite.storage.db import Database
+
+TEMPLATE_PATH = Path(__file__).parent / "templates" / "dashboard.html"
 
 
 class SenderCreateRequest(BaseModel):
@@ -31,6 +44,7 @@ class PostUpdateRequest(BaseModel):
     first_comment: Optional[str] = None
     scheduled_at: Optional[str] = None
     status: Optional[PostStatus] = None
+    attach_mode: Optional[AttachMode] = None
 
 
 class SyncRequest(BaseModel):
@@ -40,236 +54,45 @@ class SyncRequest(BaseModel):
     dry_run: bool = False
 
 
-DASHBOARD_HTML = """<!DOCTYPE html>
-<html lang="ar" dir="rtl">
-<head>
-  <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>linked-suite — لوحة التحكم والجدولة الذكية</title>
-  <style>
-    :root { --bg:#0f172a; --card:#1e293b; --muted:#94a3b8; --text:#f8fafc; --accent:#0a66c2; --ok:#22c55e; --warn:#f59e0b; --err:#ef4444; --border:#334155; }
-    * { box-sizing:border-box; }
-    body { margin:0; font-family:Tahoma,system-ui,-apple-system,sans-serif; background:var(--bg); color:var(--text); line-height:1.6; }
-    header { background:#0b1220; border-bottom:1px solid var(--border); padding:16px 24px; display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:12px; }
-    header h1 { margin:0; font-size:1.25rem; }
-    header small { color:var(--muted); display:block; font-size:0.82rem; }
-    main { max-width:1280px; margin:0 auto; padding:20px; display:grid; gap:20px; }
-    .stats { display:grid; grid-template-columns:repeat(auto-fit,minmax(150px,1fr)); gap:12px; }
-    .stat { background:var(--card); border:1px solid var(--border); border-radius:12px; padding:14px; }
-    .stat .num { font-size:1.6rem; font-weight:700; color:#38bdf8; }
-    .stat .lbl { color:var(--muted); font-size:0.85rem; }
-    .card { background:var(--card); border:1px solid var(--border); border-radius:12px; padding:18px; }
-    .card h2 { margin:0 0 12px 0; font-size:1.05rem; }
-    .row { display:flex; flex-wrap:wrap; gap:8px; align-items:center; }
-    input, textarea, select { background:#0f172a; color:var(--text); border:1px solid var(--border); border-radius:8px; padding:8px 10px; font-family:inherit; }
-    button { background:var(--accent); color:#fff; border:none; border-radius:8px; padding:8px 14px; cursor:pointer; font-weight:600; font-family:inherit; }
-    button.secondary { background:#334155; }
-    button.danger { background:var(--err); }
-    button.ok { background:var(--ok); color:#052e16; }
-    button:disabled { opacity:0.5; cursor:not-allowed; }
-    .sender-pill { display:inline-flex; align-items:center; gap:8px; background:#0f172a; border:1px solid var(--border); padding:6px 12px; border-radius:999px; font-size:0.9rem; }
-    .posts-grid { display:grid; gap:14px; }
-    .post { background:#0f172a; border:1px solid var(--border); border-radius:10px; padding:14px; display:grid; gap:10px; }
-    .badge { padding:2px 8px; border-radius:999px; font-size:0.78rem; font-weight:700; }
-    .badge.scheduled { background:#451a03; color:#fbbf24; }
-    .badge.published { background:#052e16; color:#4ade80; }
-    .badge.failed { background:#450a0a; color:#f87171; }
-    .badge.cancelled, .badge.draft { background:#1e293b; color:#cbd5e1; }
-    .post-text { white-space:pre-wrap; background:#111827; padding:12px; border-radius:8px; max-height:240px; overflow:auto; font-size:0.92rem; }
-    .thumbs { display:flex; flex-wrap:wrap; gap:10px; align-items:center; }
-    .thumbs img { max-height:110px; border-radius:8px; border:1px solid var(--border); }
-    .first-comment { background:#172554; border-radius:8px; padding:8px 12px; font-size:0.86rem; color:#bfdbfe; }
-    #toast { position:fixed; bottom:20px; left:20px; background:#1e293b; border:1px solid #38bdf8; padding:10px 16px; border-radius:10px; display:none; z-index:999; }
-  </style>
-</head>
-<body>
-  <header>
-    <div>
-      <h1>linked-suite — منظومة جلب وجدولة ونشر منشورات لينكدإن من Gmail</h1>
-      <small>تطوير: Abdulaziz mohammed Alqudimi (Alqudimi) · v__VERSION__</small>
-    </div>
-    <div class="row">
-      <button id="syncBtn" onclick="runSync(false)">🔄 مزامنة Gmail الآن</button>
-      <button class="secondary" onclick="refreshAll()">تحديث</button>
-    </div>
-  </header>
+class CookieImportRequest(BaseModel):
+    cookie: str
 
-  <main>
-    <section class="stats" id="stats"></section>
 
-    <section class="card">
-      <h2>📧 المرسلون المراقبون في Gmail</h2>
-      <div class="row" style="margin-bottom:12px;">
-        <input id="newSenderEmail" type="email" placeholder="example@gmail.com" style="min-width:260px;" />
-        <input id="newSenderName" type="text" placeholder="اسم اختياري" />
-        <button onclick="addSender()">+ إضافة مرسل</button>
-      </div>
-      <div class="row" id="sendersList"></div>
-    </section>
-
-    <section class="card">
-      <div class="row" style="justify-content:space-between; margin-bottom:12px;">
-        <h2 style="margin:0;">🗓️ قائمة المنشورات المجدولة</h2>
-        <select id="statusFilter" onchange="loadPosts()">
-          <option value="">كل الحالات</option>
-          <option value="scheduled">مجدول (scheduled)</option>
-          <option value="published">منشور (published)</option>
-          <option value="failed">فشل (failed)</option>
-          <option value="draft">مسودة (draft)</option>
-          <option value="cancelled">ملغي (cancelled)</option>
-        </select>
-      </div>
-      <div class="posts-grid" id="postsList"></div>
-    </section>
-  </main>
-
-  <div id="toast"></div>
-
-  <script>
-    function showToast(msg) {
-      const el = document.getElementById('toast');
-      el.textContent = msg;
-      el.style.display = 'block';
-      setTimeout(() => el.style.display = 'none', 4000);
-    }
-
-    async function loadStats() {
-      const s = await (await fetch('/api/stats')).json();
-      const items = [
-        ['المرسلون النشطون', s.enabled_senders],
-        ['إيميلات معالجة', s.processed_emails],
-        ['مجدولة', s.scheduled],
-        ['منشورة', s.published],
-        ['فاشلة', s.failed],
-        ['الإجمالي', s.total_posts],
-      ];
-      document.getElementById('stats').innerHTML = items.map(([l, n]) =>
-        `<div class="stat"><div class="num">${n}</div><div class="lbl">${l}</div></div>`
-      ).join('');
-    }
-
-    async function loadSenders() {
-      const list = await (await fetch('/api/senders')).json();
-      document.getElementById('sendersList').innerHTML = list.map(s => `
-        <span class="sender-pill">
-          <span>${s.enabled ? '🟢' : '⚪'} <b>${s.email}</b></span>
-          <button class="secondary" style="padding:3px 8px;font-size:0.78rem;" onclick="toggleSender('${s.email}', ${!s.enabled})">${s.enabled ? 'إيقاف' : 'تفعيل'}</button>
-          <button class="danger" style="padding:3px 8px;font-size:0.78rem;" onclick="removeSender('${s.email}')">حذف</button>
-        </span>
-      `).join('');
-    }
-
-    async function addSender() {
-      const email = document.getElementById('newSenderEmail').value.trim();
-      const name = document.getElementById('newSenderName').value.trim();
-      if (!email) return;
-      await fetch('/api/senders', {
-        method: 'POST', headers: {'Content-Type':'application/json'},
-        body: JSON.stringify({email, name})
-      });
-      document.getElementById('newSenderEmail').value = '';
-      document.getElementById('newSenderName').value = '';
-      showToast('تمت إضافة المرسل: ' + email);
-      refreshAll();
-    }
-
-    async function toggleSender(email, enabled) {
-      await fetch(`/api/senders/${encodeURIComponent(email)}?enabled=${enabled}`, {method:'PATCH'});
-      refreshAll();
-    }
-
-    async function removeSender(email) {
-      await fetch(`/api/senders/${encodeURIComponent(email)}`, {method:'DELETE'});
-      showToast('تم حذف المرسل: ' + email);
-      refreshAll();
-    }
-
-    async function loadPosts() {
-      const st = document.getElementById('statusFilter').value;
-      const url = '/api/posts' + (st ? `?status=${encodeURIComponent(st)}` : '');
-      const posts = await (await fetch(url)).json();
-      if (!posts.length) {
-        document.getElementById('postsList').innerHTML = '<p style="color:#94a3b8;">لا توجد منشورات بعد — اضغط "مزامنة Gmail الآن" لجلب المنشورات.</p>';
-        return;
-      }
-      document.getElementById('postsList').innerHTML = posts.map(p => {
-        const imgs = (p.media_urls || []).map(u => `<a href="${u}" target="_blank"><img src="${u}" alt="media" /></a>`).join('');
-        const doc = p.document_url ? `<a href="${p.document_url}" target="_blank" style="color:#38bdf8;">📄 ملف PDF المرفق</a>` : '';
-        const fc = p.first_comment ? `<div class="first-comment"><b>أول تعليق تلقائي:</b> ${p.first_comment}</div>` : '';
-        return `
-          <div class="post">
-            <div class="row" style="justify-content:space-between;">
-              <div>
-                <span class="badge ${p.status}">${p.status}</span>
-                <b>#${p.id}</b> — ${p.title || p.subject}
-              </div>
-              <small style="color:#94a3b8;">${p.sender} · ⏰ ${p.scheduled_at_local} · (${p.source_pattern})</small>
-            </div>
-            <div class="post-text">${p.content.replace(/</g,'&lt;')}</div>
-            ${fc}
-            <div class="thumbs">${imgs} ${doc}</div>
-            <div class="row">
-              <button class="ok" onclick="publishPost(${p.id}, true)">🧪 اختبار نشر (Dry-Run)</button>
-              <button onclick="publishPost(${p.id}, false)">🚀 نشر الآن</button>
-              <button class="secondary" onclick="cancelPost(${p.id})">إلغاء</button>
-            </div>
-          </div>
-        `;
-      }).join('');
-    }
-
-    async function runSync(dryRun) {
-      const btn = document.getElementById('syncBtn');
-      btn.disabled = true;
-      btn.textContent = '⏳ جاري المزامنة...';
-      try {
-        const res = await (await fetch('/api/sync', {
-          method:'POST', headers:{'Content-Type':'application/json'},
-          body: JSON.stringify({dry_run: dryRun})
-        })).json();
-        showToast(`تمت المزامنة: ${res.emails_processed} بريد، ${res.posts_scheduled} منشور مجدول، ${res.media_files_saved} وسائط`);
-        refreshAll();
-      } finally {
-        btn.disabled = false;
-        btn.textContent = '🔄 مزامنة Gmail الآن';
-      }
-    }
-
-    async function publishPost(id, dryRun) {
-      const res = await (await fetch(`/api/posts/${id}/publish?dry_run=${dryRun}`, {method:'POST'})).json();
-      showToast(res.success ? ('✅ ' + (res.message || 'تم النشر')) : ('❌ ' + (res.error || 'فشل النشر')));
-      refreshAll();
-    }
-
-    async function cancelPost(id) {
-      await fetch(`/api/posts/${id}`, {
-        method:'PATCH', headers:{'Content-Type':'application/json'},
-        body: JSON.stringify({status:'cancelled'})
-      });
-      refreshAll();
-    }
-
-    function refreshAll() { loadStats(); loadSenders(); loadPosts(); }
-    refreshAll();
-  </script>
-</body>
-</html>
-"""
+def _parse_user_datetime(raw: str, tz_name: str) -> str:
+    """Convert an ISO or HTML datetime-local string into ISO-8601 UTC."""
+    dt = datetime.fromisoformat(raw.strip().replace(" ", "T").replace("Z", "+00:00"))
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=ZoneInfo(tz_name))
+    return dt.astimezone(timezone.utc).isoformat()
 
 
 def create_app(
     settings: Optional[Settings] = None,
     db: Optional[Database] = None,
+    start_scheduler: bool = False,
+    scheduler_dry_run: bool = False,
 ) -> FastAPI:
-    """Create the FastAPI application instance."""
+    """Create the FastAPI application instance with full REST API & RTL Dashboard."""
     cfg = settings or load_settings()
     database = db or Database(cfg.database_path, seed_senders=cfg.default_senders)
+    cfg.apply_overrides(database.get_all_settings())
     media_root = cfg.media_dir.resolve()
+    daemon = SuiteDaemon(settings=cfg, db=database, dry_run=scheduler_dry_run)
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI):
+        if start_scheduler:
+            daemon.start_background()
+        try:
+            yield
+        finally:
+            daemon.stop_background()
 
     api = FastAPI(
         title="linked-suite API & Dashboard",
         version=__version__,
         description="Smart Gmail-to-LinkedIn content ingestion, media extraction, auto-scheduling & publishing suite.",
+        lifespan=lifespan,
     )
 
     def _to_local_str(iso_utc: str) -> str:
@@ -281,6 +104,15 @@ def create_app(
         except Exception:
             return iso_utc
 
+    def _to_local_input(iso_utc: str) -> str:
+        try:
+            dt = datetime.fromisoformat(iso_utc.replace("Z", "+00:00"))
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=timezone.utc)
+            return dt.astimezone(ZoneInfo(cfg.schedule_timezone)).strftime("%Y-%m-%dT%H:%M")
+        except Exception:
+            return ""
+
     def _to_media_url(path_str: Optional[str]) -> Optional[str]:
         if not path_str:
             return None
@@ -290,87 +122,68 @@ def create_app(
         except Exception:
             return None
 
+    def _serialize_post(p) -> dict[str, Any]:
+        d = p.model_dump()
+        d["scheduled_at_local"] = _to_local_str(p.scheduled_at)
+        d["scheduled_at_input"] = _to_local_input(p.scheduled_at)
+        d["media_urls"] = [u for u in (_to_media_url(m) for m in p.media_paths) if u]
+        d["document_url"] = _to_media_url(p.document_path)
+        return d
+
+    # ------------------------------------------------------------------
+    # Dashboard HTML & Health
+    # ------------------------------------------------------------------
     @api.get("/", response_class=HTMLResponse)
     def dashboard() -> str:
-        return DASHBOARD_HTML.replace("__VERSION__", __version__)
+        html = TEMPLATE_PATH.read_text(encoding="utf-8")
+        return html.replace("__VERSION__", __version__)
 
     @api.get("/api/health")
-    def health() -> dict:
+    def health() -> dict[str, Any]:
         return {"status": "ok", "version": __version__}
 
     @api.get("/api/stats")
-    def get_stats() -> dict:
+    def get_stats() -> dict[str, int]:
         return database.get_stats()
 
+    # ------------------------------------------------------------------
+    # Senders CRUD
+    # ------------------------------------------------------------------
     @api.get("/api/senders")
-    def list_senders() -> list[dict]:
+    def list_senders() -> list[dict[str, Any]]:
         return [s.model_dump() for s in database.list_senders()]
 
     @api.post("/api/senders")
-    def add_sender(req: SenderCreateRequest) -> dict:
+    def add_sender(req: SenderCreateRequest) -> dict[str, Any]:
+        if "@" not in req.email:
+            raise HTTPException(status_code=400, detail="Invalid email address")
         return database.add_sender(req.email, name=req.name, notes=req.notes).model_dump()
 
     @api.patch("/api/senders/{email}")
-    def toggle_sender(email: str, enabled: bool = Query(...)) -> dict:
+    def toggle_sender(email: str, enabled: bool = Query(...)) -> dict[str, Any]:
         if not database.set_sender_enabled(email, enabled):
             raise HTTPException(status_code=404, detail="Sender not found")
         return {"email": email, "enabled": enabled}
 
     @api.delete("/api/senders/{email}")
-    def delete_sender(email: str) -> dict:
+    def delete_sender(email: str) -> dict[str, str]:
         if not database.remove_sender(email):
             raise HTTPException(status_code=404, detail="Sender not found")
         return {"deleted": email}
 
-    @api.get("/api/posts")
-    def list_posts(
-        status: Optional[str] = None,
-        sender: Optional[str] = None,
-        limit: int = 100,
-    ) -> list[dict]:
-        posts = database.list_posts(status=status, sender=sender, limit=limit)
-        out = []
-        for p in posts:
-            d = p.model_dump()
-            d["scheduled_at_local"] = _to_local_str(p.scheduled_at)
-            d["media_urls"] = [u for u in (_to_media_url(m) for m in p.media_paths) if u]
-            d["document_url"] = _to_media_url(p.document_path)
-            out.append(d)
-        return out
-
-    @api.get("/api/posts/{post_id}")
-    def get_post(post_id: int) -> dict:
-        p = database.get_post(post_id)
-        if not p:
-            raise HTTPException(status_code=404, detail="Post not found")
-        d = p.model_dump()
-        d["scheduled_at_local"] = _to_local_str(p.scheduled_at)
-        d["media_urls"] = [u for u in (_to_media_url(m) for m in p.media_paths) if u]
-        d["document_url"] = _to_media_url(p.document_path)
-        return d
-
-    @api.patch("/api/posts/{post_id}")
-    def update_post(post_id: int, req: PostUpdateRequest) -> dict:
-        updated = database.update_post_content(
-            post_id=post_id,
-            title=req.title,
-            content=req.content,
-            first_comment=req.first_comment,
-            scheduled_at=req.scheduled_at,
-            status=req.status,
-        )
-        if not updated:
-            raise HTTPException(status_code=404, detail="Post not found")
-        return updated.model_dump()
-
-    @api.delete("/api/posts/{post_id}")
-    def delete_post(post_id: int) -> dict:
-        if not database.delete_post(post_id):
-            raise HTTPException(status_code=404, detail="Post not found")
-        return {"deleted": post_id}
+    # ------------------------------------------------------------------
+    # Gmail Sync, Folders & Processed Emails
+    # ------------------------------------------------------------------
+    @api.get("/api/folders")
+    def list_gmail_folders() -> list[str]:
+        try:
+            return GmailFetcher(cfg).list_folders()
+        except Exception as exc:
+            raise HTTPException(status_code=502, detail=f"Gmail IMAP error: {exc}") from exc
 
     @api.post("/api/sync")
-    def trigger_sync(req: SyncRequest) -> dict:
+    def trigger_sync(req: SyncRequest) -> dict[str, Any]:
+        cfg.apply_overrides(database.get_all_settings())
         pipeline = IngestionPipeline(settings=cfg, db=database)
         summary = pipeline.sync(
             folders=req.folders,
@@ -380,15 +193,225 @@ def create_app(
         )
         return summary.model_dump()
 
+    @api.get("/api/emails")
+    def list_processed_emails(limit: int = 50) -> list[dict[str, Any]]:
+        return [e.model_dump() for e in database.list_processed_emails(limit=limit)]
+
+    @api.get("/api/sync-runs")
+    def list_sync_runs(limit: int = 30) -> list[dict[str, Any]]:
+        return [r.model_dump() for r in database.list_sync_runs(limit=limit)]
+
+    # ------------------------------------------------------------------
+    # Posts Queue CRUD, Manual Create, Retry & Publish
+    # ------------------------------------------------------------------
+    @api.get("/api/posts")
+    def list_posts(
+        status: Optional[str] = None,
+        sender: Optional[str] = None,
+        search: Optional[str] = None,
+        limit: int = 150,
+    ) -> list[dict[str, Any]]:
+        posts = database.list_posts(status=status, sender=sender, search=search, limit=limit)
+        return [_serialize_post(p) for p in posts]
+
+    @api.post("/api/posts")
+    async def create_manual_post(
+        content: str = Form(...),
+        title: str = Form(""),
+        first_comment: str = Form(""),
+        scheduled_at: str = Form(""),
+        attach_mode: str = Form("auto"),
+        file: Optional[UploadFile] = File(None),
+    ) -> dict[str, Any]:
+        cfg.apply_overrides(database.get_all_settings())
+        cleaned = content.strip()
+        if not cleaned:
+            raise HTTPException(status_code=400, detail="Post content cannot be empty")
+
+        media_paths: list[str] = []
+        document_path: Optional[str] = None
+        if file and file.filename:
+            payload = await file.read()
+            if payload:
+                kind = detect_file_kind(file.filename, payload, file.content_type or "")
+                manual_dir = cfg.media_dir / "manual"
+                manual_dir.mkdir(parents=True, exist_ok=True)
+                ts = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
+                dest = manual_dir / f"{ts}_{safe_filename(file.filename)}"
+                dest.write_bytes(payload)
+                if kind == "pdf":
+                    document_path = str(dest.resolve())
+                else:
+                    media_paths.append(str(dest.resolve()))
+
+        if scheduled_at.strip():
+            try:
+                slot_iso = _parse_user_datetime(scheduled_at, cfg.schedule_timezone)
+            except Exception as exc:
+                raise HTTPException(status_code=400, detail=f"Invalid scheduled_at: {exc}") from exc
+        else:
+            allocator = SlotAllocator(
+                posting_times=cfg.posting_times,
+                timezone_name=cfg.schedule_timezone,
+                min_gap_minutes=cfg.min_gap_minutes,
+                max_posts_per_day=cfg.max_posts_per_day,
+            )
+            slots = allocator.allocate_next_slots(1, existing_utc_isos=database.get_scheduled_timestamps())
+            slot_iso = slots[0]
+
+        try:
+            mode = AttachMode(attach_mode)
+        except ValueError:
+            mode = AttachMode.AUTO
+
+        post_obj = ExtractedPost(
+            post_index=1,
+            title=title.strip() or cleaned.splitlines()[0][:60],
+            content=cleaned,
+            first_comment=first_comment.strip(),
+            hashtags=extract_hashtags(cleaned),
+            media_paths=media_paths,
+            document_path=document_path,
+            attach_mode=mode,
+            content_hash=compute_content_hash(cleaned),
+            source_pattern="manual",
+        )
+        saved = database.add_scheduled_post(
+            post=post_obj,
+            sender="manual@local",
+            subject=title.strip() or "Manual Post",
+            scheduled_at=slot_iso,
+        )
+        return _serialize_post(saved)
+
+    @api.get("/api/posts/{post_id}")
+    def get_post(post_id: int) -> dict[str, Any]:
+        p = database.get_post(post_id)
+        if not p:
+            raise HTTPException(status_code=404, detail="Post not found")
+        return _serialize_post(p)
+
+    @api.patch("/api/posts/{post_id}")
+    def update_post(post_id: int, req: PostUpdateRequest) -> dict[str, Any]:
+        cfg.apply_overrides(database.get_all_settings())
+        sched_utc: Optional[str] = None
+        if req.scheduled_at is not None and req.scheduled_at.strip():
+            try:
+                sched_utc = _parse_user_datetime(req.scheduled_at, cfg.schedule_timezone)
+            except Exception as exc:
+                raise HTTPException(status_code=400, detail=f"Invalid scheduled_at: {exc}") from exc
+
+        updated = database.update_post_content(
+            post_id=post_id,
+            title=req.title,
+            content=req.content,
+            first_comment=req.first_comment,
+            scheduled_at=sched_utc,
+            status=req.status,
+            attach_mode=req.attach_mode,
+        )
+        if not updated:
+            raise HTTPException(status_code=404, detail="Post not found")
+        return _serialize_post(updated)
+
+    @api.post("/api/posts/{post_id}/retry")
+    def retry_post(post_id: int) -> dict[str, Any]:
+        cfg.apply_overrides(database.get_all_settings())
+        existing = database.get_post(post_id)
+        if not existing:
+            raise HTTPException(status_code=404, detail="Post not found")
+        allocator = SlotAllocator(
+            posting_times=cfg.posting_times,
+            timezone_name=cfg.schedule_timezone,
+            min_gap_minutes=cfg.min_gap_minutes,
+            max_posts_per_day=cfg.max_posts_per_day,
+        )
+        slots = allocator.allocate_next_slots(1, existing_utc_isos=database.get_scheduled_timestamps())
+        updated = database.update_post_content(
+            post_id=post_id,
+            scheduled_at=slots[0],
+            status=PostStatus.SCHEDULED,
+            reset_retries=True,
+        )
+        return _serialize_post(updated)
+
+    @api.delete("/api/posts/{post_id}")
+    def delete_post(post_id: int) -> dict[str, int]:
+        if not database.delete_post(post_id):
+            raise HTTPException(status_code=404, detail="Post not found")
+        return {"deleted": post_id}
+
     @api.post("/api/posts/{post_id}/publish")
-    def publish_post(post_id: int, dry_run: bool = Query(False)) -> dict:
+    def publish_post(post_id: int, dry_run: bool = Query(False)) -> dict[str, Any]:
         post = database.get_post(post_id)
         if not post:
             raise HTTPException(status_code=404, detail="Post not found")
-        daemon = SuiteDaemon(settings=cfg, db=database, dry_run=dry_run)
-        result = daemon.publish_post(post)
+        runner = SuiteDaemon(settings=cfg, db=database, dry_run=dry_run)
+        result = runner.publish_post(post)
         return result.model_dump()
 
+    # ------------------------------------------------------------------
+    # Persistent Runtime Configuration
+    # ------------------------------------------------------------------
+    @api.get("/api/config")
+    def get_config() -> dict[str, Any]:
+        cfg.apply_overrides(database.get_all_settings())
+        return cfg.public_dict()
+
+    @api.patch("/api/config")
+    def update_config(payload: dict[str, Any]) -> dict[str, Any]:
+        for key, val in payload.items():
+            if key not in MUTABLE_SETTING_KEYS:
+                continue
+            if isinstance(val, list):
+                database.set_setting(key, ",".join(str(x) for x in val))
+            else:
+                database.set_setting(key, str(val))
+        cfg.apply_overrides(database.get_all_settings())
+        return cfg.public_dict()
+
+    # ------------------------------------------------------------------
+    # Background Scheduler Controls
+    # ------------------------------------------------------------------
+    @api.get("/api/scheduler/status")
+    def scheduler_status() -> dict[str, Any]:
+        return daemon.status()
+
+    @api.post("/api/scheduler/start")
+    def scheduler_start(dry_run: bool = Query(False)) -> dict[str, Any]:
+        daemon.dry_run = dry_run
+        return daemon.start_background()
+
+    @api.post("/api/scheduler/stop")
+    def scheduler_stop() -> dict[str, Any]:
+        return daemon.stop_background()
+
+    # ------------------------------------------------------------------
+    # LinkedIn Session Controls
+    # ------------------------------------------------------------------
+    @api.get("/api/linkedin/status")
+    def linkedin_status() -> dict[str, Any]:
+        return PlaywrightLinkedInPublisher(cfg).session_status()
+
+    @api.post("/api/linkedin/check")
+    def linkedin_check() -> dict[str, Any]:
+        cfg.apply_overrides(database.get_all_settings())
+        pub = create_publisher(cfg, dry_run=False)
+        ok, msg = pub.verify_session()
+        return {"ok": ok, "backend": pub.name, "message": msg}
+
+    @api.post("/api/linkedin/import-cookie")
+    def linkedin_import_cookie(req: CookieImportRequest) -> dict[str, Any]:
+        pub = PlaywrightLinkedInPublisher(cfg)
+        try:
+            path = pub.save_li_at_cookie(req.cookie)
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return {"saved": str(path), "status": pub.session_status()}
+
+    # ------------------------------------------------------------------
+    # Downloaded Media File Serving (safe path-traversal protected)
+    # ------------------------------------------------------------------
     @api.get("/media/{file_path:path}")
     def serve_media(file_path: str):
         candidate = (media_root / file_path).resolve()
