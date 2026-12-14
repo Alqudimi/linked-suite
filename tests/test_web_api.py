@@ -63,11 +63,26 @@ def test_web_dashboard_and_full_api_surface(tmp_path: Path):
         assert client.patch("/api/senders/new@sender.com?enabled=false").status_code == 200
         assert client.delete("/api/senders/new@sender.com").status_code == 200
 
-        # 4. Posts list + search + media preview
+        # 4. Posts list + search + media preview + fast thumbnail endpoint
         posts = client.get("/api/posts?search=LinkedIn").json()
         assert len(posts) == 1
         assert posts[0]["media_urls"] == ["/media/test_img.png"]
+        assert len(posts[0]["media_items"]) == 1
+        assert posts[0]["media_items"][0]["thumb_url"] == "/media-thumb/test_img.png"
         assert client.get("/media/test_img.png").status_code == 200
+        assert client.head("/media/test_img.png").status_code == 200
+        assert client.get("/media-thumb/test_img.png").status_code == 200
+
+        # 4b. Upload & remove media on existing post
+        up_m = client.post(
+            f"/api/posts/{post.id}/media",
+            files={"file": ("extra.pdf", b"%PDF-1.7\nhello", "application/pdf")},
+        )
+        assert up_m.status_code == 200
+        assert up_m.json()["document_item"]["name"].endswith("extra.pdf")
+        del_m = client.delete(f"/api/posts/{post.id}/media?remove_document=true")
+        assert del_m.status_code == 200
+        assert del_m.json()["document_item"] is None
 
         # 5. Edit & reschedule post
         upd = client.patch(

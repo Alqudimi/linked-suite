@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from pathlib import Path
@@ -10,6 +11,7 @@ from zoneinfo import ZoneInfo
 
 from fastapi import FastAPI, File, Form, HTTPException, Query, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse
+from PIL import Image
 from pydantic import BaseModel
 
 from linked_suite import __version__
@@ -113,12 +115,13 @@ def create_app(
         except Exception:
             return ""
 
-    def _to_media_url(path_str: Optional[str]) -> Optional[str]:
+    def _to_media_url(path_str: Optional[str], thumb: bool = False) -> Optional[str]:
         if not path_str:
             return None
         try:
             rel = Path(path_str).resolve().relative_to(media_root)
-            return f"/media/{rel.as_posix()}"
+            prefix = "/media-thumb" if thumb else "/media"
+            return f"{prefix}/{rel.as_posix()}"
         except Exception:
             return None
 
@@ -127,7 +130,35 @@ def create_app(
         d["scheduled_at_local"] = _to_local_str(p.scheduled_at)
         d["scheduled_at_input"] = _to_local_input(p.scheduled_at)
         d["media_urls"] = [u for u in (_to_media_url(m) for m in p.media_paths) if u]
+        media_items = []
+        for idx, m in enumerate(p.media_paths):
+            mp = Path(m)
+            url = _to_media_url(m)
+            if not url:
+                continue
+            size_kb = round(mp.stat().st_size / 1024, 1) if mp.exists() else 0
+            media_items.append(
+                {
+                    "index": idx,
+                    "name": mp.name,
+                    "size_kb": size_kb,
+                    "exists": mp.exists(),
+                    "url": url,
+                    "thumb_url": _to_media_url(m, thumb=True),
+                }
+            )
+        d["media_items"] = media_items
         d["document_url"] = _to_media_url(p.document_path)
+        doc_item = None
+        if p.document_path and d["document_url"]:
+            dp = Path(p.document_path)
+            doc_item = {
+                "name": dp.name,
+                "size_kb": round(dp.stat().st_size / 1024, 1) if dp.exists() else 0,
+                "exists": dp.exists(),
+                "url": d["document_url"],
+            }
+        d["document_item"] = doc_item
         return d
 
     # ------------------------------------------------------------------
@@ -341,6 +372,48 @@ def create_app(
             raise HTTPException(status_code=404, detail="Post not found")
         return {"deleted": post_id}
 
+    @api.post("/api/posts/{post_id}/media")
+    async def upload_post_media(
+        post_id: int,
+        file: UploadFile = File(...),
+    ) -> dict[str, Any]:
+        post = database.get_post(post_id)
+        if not post:
+            raise HTTPException(status_code=404, detail="Post not found")
+        payload = await file.read()
+        if not payload:
+            raise HTTPException(status_code=400, detail="Empty file")
+        kind = detect_file_kind(file.filename or "upload", payload, file.content_type or "")
+        dest_dir = cfg.media_dir / "manual" / f"post_{post_id}"
+        dest_dir.mkdir(parents=True, exist_ok=True)
+        ts = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
+        dest = dest_dir / f"{ts}_{safe_filename(file.filename or 'media')}"
+        dest.write_bytes(payload)
+        resolved = str(dest.resolve())
+        if kind == "pdf":
+            updated = database.update_post_media(post_id, document_path=resolved)
+        else:
+            updated = database.update_post_media(post_id, media_paths=[*post.media_paths, resolved])
+        return _serialize_post(updated)
+
+    @api.delete("/api/posts/{post_id}/media")
+    def remove_post_media(
+        post_id: int,
+        index: Optional[int] = Query(None),
+        remove_document: bool = Query(False),
+    ) -> dict[str, Any]:
+        post = database.get_post(post_id)
+        if not post:
+            raise HTTPException(status_code=404, detail="Post not found")
+        if remove_document:
+            updated = database.update_post_media(post_id, clear_document=True)
+            return _serialize_post(updated)
+        if index is not None and 0 <= index < len(post.media_paths):
+            new_paths = [p for i, p in enumerate(post.media_paths) if i != index]
+            updated = database.update_post_media(post_id, media_paths=new_paths)
+            return _serialize_post(updated)
+        raise HTTPException(status_code=400, detail="Provide valid media index or remove_document=true")
+
     @api.post("/api/posts/{post_id}/publish")
     def publish_post(post_id: int, dry_run: bool = Query(False)) -> dict[str, Any]:
         post = database.get_post(post_id)
@@ -410,13 +483,34 @@ def create_app(
         return {"saved": str(path), "status": pub.session_status()}
 
     # ------------------------------------------------------------------
-    # Downloaded Media File Serving (safe path-traversal protected)
+    # Downloaded Media File Serving (fast cached thumbnails + full originals)
     # ------------------------------------------------------------------
-    @api.get("/media/{file_path:path}")
+    thumbs_root = (cfg.data_dir / ".thumbs").resolve()
+    thumbs_root.mkdir(parents=True, exist_ok=True)
+
+    @api.api_route("/media/{file_path:path}", methods=["GET", "HEAD"])
     def serve_media(file_path: str):
         candidate = (media_root / file_path).resolve()
         if not str(candidate).startswith(str(media_root)) or not candidate.is_file():
             raise HTTPException(status_code=404, detail="Media file not found")
-        return FileResponse(candidate)
+        return FileResponse(candidate, headers={"Cache-Control": "public, max-age=86400"})
+
+    @api.api_route("/media-thumb/{file_path:path}", methods=["GET", "HEAD"])
+    def serve_media_thumb(file_path: str, max_size: int = Query(560, ge=120, le=1200)):
+        candidate = (media_root / file_path).resolve()
+        if not str(candidate).startswith(str(media_root)) or not candidate.is_file():
+            raise HTTPException(status_code=404, detail="Media file not found")
+        stat = candidate.stat()
+        key = hashlib.sha256(f"{candidate}:{stat.st_mtime_ns}:{max_size}".encode()).hexdigest()[:24]
+        thumb_path = thumbs_root / f"{key}.jpg"
+        if not thumb_path.exists():
+            try:
+                with Image.open(candidate) as im:
+                    im = im.convert("RGB")
+                    im.thumbnail((max_size, max_size))
+                    im.save(thumb_path, format="JPEG", quality=82, optimize=True)
+            except Exception:
+                return FileResponse(candidate, headers={"Cache-Control": "public, max-age=86400"})
+        return FileResponse(thumb_path, media_type="image/jpeg", headers={"Cache-Control": "public, max-age=86400"})
 
     return api

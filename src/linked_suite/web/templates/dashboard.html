@@ -49,8 +49,13 @@
     .badge.cancelled, .badge.draft { background:#1e293b; color:#cbd5e1; }
     .badge.mode { background:#0c4a6e; color:#7dd3fc; }
     .post-text { white-space:pre-wrap; background:#111827; padding:12px; border-radius:8px; max-height:240px; overflow:auto; font-size:0.9rem; border:1px solid #1f2937; }
-    .thumbs { display:flex; flex-wrap:wrap; gap:10px; align-items:center; }
-    .thumbs img { max-height:110px; border-radius:8px; border:1px solid var(--border); }
+    .thumbs { display:flex; flex-wrap:wrap; gap:12px; align-items:stretch; }
+    .media-box { background:#111827; border:1px solid var(--border); border-radius:10px; padding:10px; display:grid; gap:8px; }
+    .media-header { font-size:0.84rem; color:#93c5fd; font-weight:700; display:flex; align-items:center; justify-content:space-between; }
+    .media-card { background:#0b1220; border:1px solid var(--border); border-radius:8px; padding:8px; display:grid; gap:6px; max-width:240px; }
+    .media-card img { width:100%; max-height:165px; object-fit:cover; border-radius:6px; background:#0f172a; }
+    .media-meta { font-size:0.78rem; color:var(--muted); word-break:break-all; }
+    .doc-card { background:#172554; border:1px solid #1d4ed8; border-radius:8px; padding:10px 12px; display:flex; align-items:center; gap:10px; font-size:0.86rem; }
     .first-comment { background:#172554; border-radius:8px; padding:8px 12px; font-size:0.85rem; color:#bfdbfe; white-space:pre-wrap; }
     .err-box { background:#450a0a; border:1px solid #991b1b; border-radius:8px; padding:8px 12px; font-size:0.85rem; color:#fecaca; }
     table { width:100%; border-collapse:collapse; font-size:0.87rem; }
@@ -274,6 +279,14 @@
           </select>
         </label>
       </div>
+      <div class="media-box">
+        <div class="media-header">📎 الصور والمرفقات الحالية للمنشور</div>
+        <div id="editMediaPreview" class="thumbs"></div>
+        <div class="row">
+          <input id="editMediaUpload" type="file" accept="image/*,.pdf" />
+          <button class="secondary" onclick="uploadEditMedia()">⬆️ إضافة صورة أو PDF</button>
+        </div>
+      </div>
       <div class="row" style="justify-content:flex-end;">
         <button class="secondary" onclick="closeModal('editModal')">إلغاء</button>
         <button onclick="savePostEdit()">💾 حفظ التعديلات</button>
@@ -420,11 +433,42 @@
       }
       document.getElementById('postsList').innerHTML = posts.map(p => {
         postsCache[p.id] = p;
-        const imgs = (p.media_urls || []).map(u => `<a href="${esc(u)}" target="_blank"><img src="${esc(u)}" alt="media" /></a>`).join('');
-        const doc = p.document_url ? `<a href="${esc(p.document_url)}" target="_blank">📄 معاينة PDF المرفق</a>` : '';
+        const mItems = p.media_items || [];
+        const imgs = mItems.map(m => `
+          <div class="media-card">
+            <a href="${esc(m.url)}" target="_blank" title="عرض بالحجم الكامل">
+              <img src="${esc(m.thumb_url || m.url)}" loading="lazy" alt="${esc(m.name)}" />
+            </a>
+            <div class="media-meta">🖼️ ${esc(m.name)} (${m.size_kb} KB)</div>
+            <div class="row" style="gap:10px;font-size:0.8rem;">
+              <a href="${esc(m.url)}" target="_blank">🔍 عرض كامل</a>
+              <a href="${esc(m.url)}" download="${esc(m.name)}">📥 تحميل</a>
+            </div>
+          </div>
+        `).join('');
+        const doc = p.document_item ? `
+          <div class="doc-card">
+            <span>📄</span>
+            <div>
+              <div><b>مستند PDF مرفق:</b> ${esc(p.document_item.name)} (${p.document_item.size_kb} KB)</div>
+              <div class="row" style="gap:10px;font-size:0.8rem;margin-top:4px;">
+                <a href="${esc(p.document_item.url)}" target="_blank">👁️ فتح PDF</a>
+                <a href="${esc(p.document_item.url)}" download="${esc(p.document_item.name)}">📥 تحميل</a>
+              </div>
+            </div>
+          </div>
+        ` : '';
+        const mediaSection = (imgs || doc) ? `
+          <div class="media-box">
+            <div class="media-header">
+              <span>📎 الوسائط والمرفقات (${mItems.length} صورة${p.document_item ? ' + 1 ملف PDF' : ''})</span>
+            </div>
+            <div class="thumbs">${imgs} ${doc}</div>
+          </div>
+        ` : '<div style="font-size:0.82rem;color:#94a3b8;">بدون وسائط مرفقة</div>';
         const fc = p.first_comment ? `<div class="first-comment"><b>أول تعليق تلقائي:</b> ${esc(p.first_comment)}</div>` : '';
         const err = p.last_error ? `<div class="err-box">⚠️ آخر خطأ: ${esc(p.last_error)}</div>` : '';
-        const pubLink = p.linkedin_post_url ? `<a href="${esc(p.linkedin_post_url)}" target="_blank">🔗 عرض المنشور على LinkedIn</a>` : '';
+        const pubLink = p.linkedin_post_url ? `<div><a href="${esc(p.linkedin_post_url)}" target="_blank">🔗 عرض المنشور على LinkedIn</a></div>` : '';
         const retryBtn = (p.status === 'failed' || p.status === 'cancelled' || p.status === 'draft')
           ? `<button class="warn" onclick="retryPost(${p.id})">🔁 إعادة للجدولة</button>` : '';
         return `
@@ -438,9 +482,10 @@
               <small style="color:#94a3b8;">${esc(p.sender)} · ⏰ ${esc(p.scheduled_at_local)} · (${esc(p.source_pattern)})</small>
             </div>
             <div class="post-text">${esc(p.content)}</div>
+            ${mediaSection}
             ${fc}
             ${err}
-            <div class="thumbs">${imgs} ${doc} ${pubLink}</div>
+            ${pubLink}
             <div class="row">
               <button class="secondary" onclick="openEditModal(${p.id})">✏️ تعديل / جدولة</button>
               <button class="ok" onclick="publishPost(${p.id}, true)">🧪 اختبار نشر</button>
@@ -454,6 +499,59 @@
       }).join('');
     }
 
+    function renderEditMedia(p) {
+      const mItems = p.media_items || [];
+      let html = mItems.map(m => `
+        <div class="media-card" style="max-width:170px;">
+          <a href="${esc(m.url)}" target="_blank"><img src="${esc(m.thumb_url || m.url)}" alt="${esc(m.name)}" /></a>
+          <div class="media-meta">${esc(m.name)}</div>
+          <button class="danger" style="padding:3px 8px;font-size:0.76rem;" onclick="removeEditMedia(${p.id}, ${m.index}, false)">حذف الصورة</button>
+        </div>
+      `).join('');
+      if (p.document_item) {
+        html += `
+          <div class="doc-card">
+            <div>
+              <div>📄 ${esc(p.document_item.name)}</div>
+              <button class="danger" style="padding:3px 8px;font-size:0.76rem;margin-top:6px;" onclick="removeEditMedia(${p.id}, null, true)">حذف PDF</button>
+            </div>
+          </div>
+        `;
+      }
+      document.getElementById('editMediaPreview').innerHTML = html || '<span style="color:#94a3b8;font-size:0.84rem;">لا توجد مرفقات حالياً.</span>';
+    }
+
+    async function uploadEditMedia() {
+      const id = document.getElementById('editPostId').value;
+      const input = document.getElementById('editMediaUpload');
+      if (!input.files.length) { showToast('⚠️ اختر ملف صورة أو PDF أولاً'); return; }
+      const fd = new FormData();
+      fd.append('file', input.files[0]);
+      const resp = await fetch(`/api/posts/${id}/media`, { method:'POST', body: fd });
+      if (resp.ok) {
+        const updated = await resp.json();
+        postsCache[id] = updated;
+        renderEditMedia(updated);
+        input.value = '';
+        showToast('✅ تم إرفاق الملف بالمنشور #' + id);
+        loadPosts();
+      } else {
+        showToast('❌ فشل رفع الملف');
+      }
+    }
+
+    async function removeEditMedia(postId, idx, removeDoc) {
+      const qs = removeDoc ? 'remove_document=true' : `index=${idx}`;
+      const resp = await fetch(`/api/posts/${postId}/media?${qs}`, { method:'DELETE' });
+      if (resp.ok) {
+        const updated = await resp.json();
+        postsCache[postId] = updated;
+        renderEditMedia(updated);
+        showToast('🗑️ تم حذف المرفق');
+        loadPosts();
+      }
+    }
+
     function openEditModal(id) {
       const p = postsCache[id];
       if (!p) return;
@@ -465,6 +563,7 @@
       document.getElementById('editAttachMode').value = p.attach_mode || 'auto';
       document.getElementById('editStatus').value = ['scheduled','draft','cancelled'].includes(p.status) ? p.status : 'scheduled';
       document.getElementById('editScheduledAt').value = p.scheduled_at_input || '';
+      renderEditMedia(p);
       document.getElementById('editModal').classList.add('open');
     }
 

@@ -452,6 +452,33 @@ class Database:
             row = conn.execute("SELECT * FROM scheduled_posts WHERE id = ?", (post_id,)).fetchone()
         return self._row_to_post(row) if row else None
 
+    def update_post_media(
+        self,
+        post_id: int,
+        media_paths: Optional[list[str]] = None,
+        document_path: Optional[str] = None,
+        clear_document: bool = False,
+    ) -> Optional[ScheduledPostRecord]:
+        updates: list[str] = []
+        params: list = []
+        if media_paths is not None:
+            updates.append("media_paths = ?")
+            params.append(json.dumps(media_paths, ensure_ascii=False))
+        if clear_document:
+            updates.append("document_path = NULL")
+        elif document_path is not None:
+            updates.append("document_path = ?")
+            params.append(document_path)
+        if not updates:
+            return self.get_post(post_id)
+        updates.append("updated_at = ?")
+        params.append(_utc_now_iso())
+        params.append(post_id)
+        with self._connect() as conn:
+            conn.execute(f"UPDATE scheduled_posts SET {', '.join(updates)} WHERE id = ?", params)
+            row = conn.execute("SELECT * FROM scheduled_posts WHERE id = ?", (post_id,)).fetchone()
+        return self._row_to_post(row) if row else None
+
     def mark_publishing(self, post_id: int) -> None:
         with self._connect() as conn:
             conn.execute(
