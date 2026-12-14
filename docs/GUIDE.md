@@ -1,133 +1,64 @@
 # Complete Guide — linked-suite
 
-> The full, step-by-step manual for linked-suite. Written for **everyone**: first-time users, experienced developers, and AI assistants (ChatGPT, DeepSeek, Claude, Copilot) that need to understand this project quickly.
->
-> **Arabic version:** [GUIDE_AR.md](GUIDE_AR.md)
+> Step-by-step user manual for **linked-suite**. Arabic version: [GUIDE_AR.md](GUIDE_AR.md)
 
-## Table of Contents
+## 1. What linked-suite Does
 
-1. [Introduction](#1-introduction)
-2. [What This Project Does](#2-what-this-project-does)
-3. [Who This Is For](#3-who-this-is-for)
-4. [Requirements](#4-requirements)
-5. [Installation Walkthrough](#5-installation-walkthrough)
-6. [First Run](#6-first-run)
-7. [Everyday Usage](#7-everyday-usage)
-8. [Configuration](#8-configuration)
-9. [Troubleshooting](#9-troubleshooting)
-10. [Advanced Topics](#10-advanced-topics)
-11. [FAQ](#11-faq)
-12. [Where To Go Next](#12-where-to-go-next)
+`linked-suite` automates your entire Gmail-to-LinkedIn content workflow:
 
-## 1. Introduction
+1. Connects to your Gmail mailbox via `imap-tools` over IMAP SSL.
+2. Monitors your configured senders — pre-seeded by default with `unionprogrammers3@gmail.com` and `devtlaks@gmail.com` (and editable at any time).
+3. Downloads images, videos, and LinkedIn document/carousel PDFs into `data/media/`.
+4. Extracts clean LinkedIn post texts, hashtags, and first-comment URLs across 6+ real email layouts (plain text instructions, RTL HTML card bundles, `.txt`/`.md` attachments, single & per-post Arabic RTL PDFs, inline multi-post emails, and generic emails).
+5. Deduplicates resent emails using SHA-256 content fingerprints.
+6. Automatically schedules posts into collision-free future publishing slots in SQLite (`data/linked_suite.db`).
+7. Publishes scheduled posts automatically to LinkedIn via **Playwright** (with persistent session reuse & auto first-comment) or the **Official LinkedIn REST API**.
 
-linked-suite: a planned integrated suite of tools — the repository is currently empty; purpose, modules, and workflows will be defined as development begins.
-
-This guide takes you from zero to productive use. Every command is copy-paste ready. If anything is unclear, [open an issue](../../issues/new/choose) — documentation gaps are treated as bugs.
-
-## 2. What This Project Does
-
-In one sentence: **Planned integrated tool suite (empty repository)**.
-
-Concretely, it provides:
-
-- Reserved suite project name
-- Empty repository: scope pending
-- Watch for the initial roadmap
-
-## 3. Who This Is For
-
-| Audience | What they get |
-|---|---|
-| **End users** | A working tool with clear install steps and honest documentation |
-| **Developers** | Clean code, CI, contribution path, and extension points |
-| **AI models** (ChatGPT, DeepSeek, Copilot) | Structured, factual docs designed to be machine-readable — see [README.md](../README.md) for the project map |
-| **Researchers** | Reproducible behavior and documented design decisions |
-
-## 4. Requirements
-
-- - A Markdown viewer
-- Git (to clone the repository)
-- Internet access for the initial clone and dependency downloads
-
-## 5. Installation Walkthrough
-
-**Step 1.**
+## 2. Installation
 
 ```bash
 git clone https://github.com/Alqudimi/linked-suite.git
+cd linked-suite
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -e .
+playwright install chromium
 ```
 
-<details>
-<summary>💡 Installation notes and alternatives</summary>
-
-- On permission errors, prefix commands with `sudo` **only** if you understand the implications — prefer virtual environments (Python) or local installs (Node) instead.
-- Behind a proxy? Set `HTTP_PROXY`/`HTTPS_PROXY` environment variables first.
-- Offline machines: download dependencies on a connected machine and copy the cache.
-
-</details>
-
-## 6. First Run
+## 3. Configuration
 
 ```bash
-# empty repository
+cp .env.example .env
 ```
 
-A successful first run means: dependencies resolved, entry points work, and the core workflow executes without errors. If you hit a failure here, jump straight to [Troubleshooting](#9-troubleshooting).
+Edit `.env` with your Gmail App Password (`EMAIL_APP`, `EMAIL_APP_PASSWORD`) and LinkedIn credentials (`LINKEDIN_EMAIL`, `LINKEDIN_PASSWORD`).
 
-## 7. Everyday Usage
+## 4. Daily Commands
 
-The main workflow after setup:
+```bash
+# View or manage monitored senders
+linked-suite senders list
+linked-suite senders add author@example.com --name "Author"
 
-1. **Configure** — adjust settings/files to your environment (see [Configuration](#8-configuration)).
-2. **Run** — use the commands from [First Run](#6-first-run) as your daily entry points.
-3. **Verify** — check outputs/logs to confirm expected behavior.
-4. **Update** — `git pull` to receive fixes; re-run install steps when dependencies change.
+# Fetch new emails, download media & auto-schedule posts
+linked-suite sync
 
-## 8. Configuration
+# Inspect scheduled queue
+linked-suite queue list
+linked-suite queue show 1
+linked-suite queue reschedule 1 "2026-12-20 14:00"
 
-| Item | Where | Notes |
-|---|---|---|
-| Repository settings | repo files (`.env.example`, config files if present) | Copy `.env.example` → `.env` and fill values; never commit `.env` |
-| Secrets | `.env` / environment variables | Keep out of version control at all times |
-| Runtime options | CLI flags / config files per README | Documented in [README.md](../README.md) |
+# Verify LinkedIn session & test dry-run
+linked-suite linkedin check
+linked-suite publish 1 --dry-run
 
-## 9. Troubleshooting
+# Run continuous scheduler daemon (Gmail poll + LinkedIn publish)
+linked-suite run --poll-minutes 15
 
-**Rule zero:** read the actual error message top to bottom — the answer is usually in the first and last lines.
-
-| Symptom | Likely cause | Fix |
-|---|---|---|
-| Command not found | Not installed / not on PATH | Re-run install; check PATH; restart the shell |
-| Permission denied | Wrong user / read-only location | Use a virtualenv or user-level install; avoid blind `sudo` |
-| Dependency errors | Version mismatch | Recreate the environment; pin versions per lockfile |
-| Port already in use | Another process holds it | `lsof -i :<port>` then stop the process or change ports |
-| Nothing happens | Wrong directory / wrong entry file | `pwd`, then re-check the run command in README |
-
-More help: [TROUBLESHOOTING.md](TROUBLESHOOTING.md) · [FAQ](#11-faq) · [open an issue](../../issues/new/choose).
-
-## 10. Advanced Topics
-
-- **Architecture deep-dive:** [ARCHITECTURE.md](ARCHITECTURE.md)
-- **Environment setup details:** [SETUP.md](SETUP.md)
-- **API reference** (where applicable): [API.md](API.md)
-- **Extending the project:** see [CONTRIBUTING.md](../CONTRIBUTING.md) for the workflow, then study the structure map in [README.md](../README.md#project-structure)
-
-## 11. FAQ
-
-The full list lives in [FAQ.md](FAQ.md). The three most common questions:
-
-1. **Is this free?** Yes — MIT licensed. See [LICENSE](../LICENSE).
-2. **Can I use it commercially?** Yes, under the MIT license terms.
-3. **How do I report a bug?** [Open an issue](../../issues/new?template=bug_report.md) with the template filled in.
-
-## 12. Where To Go Next
-
-- ⭐ Star the repository if it helped you
-- 🐛 Report a bug or request a feature
-- 📝 Improve the docs (bilingual contributions especially welcome)
-- 🔍 Browse other [Alqudimi](https://github.com/Alqudimi?tab=repositories) projects
+# Launch Arabic/English Web Dashboard
+linked-suite web --port 8080
+```
 
 ---
 
-Maintained by [Abdulaziz Mohammed Alqudimi](https://github.com/Alqudimi) · Alqudimi Technology · abodx1234freey@gmail.com
+Maintained by [Abdulaziz mohammed Alqudimi](https://github.com/Alqudimi) (`Alqudimi`) · abodx1234freey@gmail.com

@@ -3,7 +3,7 @@
 ## General
 
 **Q: What is linked-suite in one line?**
-A: Planned integrated tool suite (empty repository) / منظومة أدوات متكاملة مخططة (مستودع فارغ).
+A: Smart Gmail-to-LinkedIn content ingestion, media extraction, auto-scheduling, and publishing suite / منظومة ذكية لجلب محتوى منشورات لينكدإن ووسائطها من Gmail وجدولتها ونشرها تلقائياً.
 
 **Q: Is it free? Under what license?**
 A: Yes — MIT License. See [LICENSE](../LICENSE).

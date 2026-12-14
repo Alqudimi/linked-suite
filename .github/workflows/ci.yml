@@ -1,29 +1,41 @@
-name: Docs CI
+name: CI
 
 on:
   push:
     branches: [main, master]
-    paths:
-      - "**.md"
   pull_request:
-    paths:
-      - "**.md"
   workflow_dispatch:
 
 permissions:
   contents: read
 
 jobs:
-  markdown-quality:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python-version: ["3.11", "3.12"]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev]"
+      - name: Run test suite
+        run: pytest -v
+      - name: Smoke check CLI
+        run: linked-suite version
+
+  docs-check:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Check Markdown files
-        run: |
-          echo "Markdown files:"
-          find . -name "*.md" -not -path "./.git/*" -not -path "./node_modules/*" | sort
       - name: Verify required docs exist
         run: |
-          for f in README.md README_AR.md CONTRIBUTING.md SECURITY.md CHANGELOG.md LICENSE; do
-            if [ -f "$f" ]; then echo "OK: $f"; else echo "MISSING: $f"; fi
+          for f in README.md README_AR.md CONTRIBUTING.md SECURITY.md CHANGELOG.md LICENSE .env.example; do
+            if [ -f "$f" ]; then echo "OK: $f"; else echo "MISSING: $f" && exit 1; fi
           done

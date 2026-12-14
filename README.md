@@ -2,14 +2,14 @@
 
 [![CI](https://github.com/Alqudimi/linked-suite/actions/workflows/ci.yml/badge.svg)](https://github.com/Alqudimi/linked-suite/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](https://github.com/Alqudimi/linked-suite/blob/main/LICENSE)
+[![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-blue.svg)](https://www.python.org/)
 [![GitHub stars](https://img.shields.io/github/stars/Alqudimi/linked-suite?style=social)](https://github.com/Alqudimi/linked-suite/stargazers)
-[![GitHub issues](https://img.shields.io/github/issues/Alqudimi/linked-suite)](https://github.com/Alqudimi/linked-suite/issues)
 
-**Planned integrated tool suite (empty repository)**
+**Smart Gmail-to-LinkedIn Content Ingestion, Media Extraction, Auto-Scheduling & Publishing Suite**
 
-منظومة أدوات متكاملة مخططة (مستودع فارغ)
+منظومة ذكية متكاملة لجلب محتوى منشورات لينكدإن ووسائطها من بريد Gmail عبر `imap-tools`، تحليلها واستخراج نصوصها ومرفقاتها بذكاء، وجدولتها ونشرها تلقائياً على LinkedIn.
 
-> Built and maintained by [Abdulaziz Mohammed Alqudimi](https://github.com/Alqudimi) (Alqudimi Technology) · abodx1234freey@gmail.com
+> Developed and maintained by **[Abdulaziz mohammed Alqudimi](https://github.com/Alqudimi)** (`Alqudimi`) · abodx1234freey@gmail.com
 
 ---
 
@@ -17,113 +17,218 @@
 
 - [Overview](#overview)
 - [Key Features](#key-features)
-- [How It Works](#how-it-works)
-- [Getting Started](#getting-started)
+- [Supported Email Formats](#supported-email-formats)
+- [Quick Start](#quick-start)
   - [Prerequisites](#prerequisites)
   - [Installation](#installation)
-  - [Usage](#usage)
+  - [Configuration](#configuration)
+  - [Usage (CLI & Web Dashboard)](#usage-cli--web-dashboard)
 - [Project Structure](#project-structure)
 - [Documentation](#documentation)
-- [Contributing](#contributing)
 - [Security](#security)
 - [License](#license)
-- [Support](#support)
+
+---
 
 ## Overview
 
-linked-suite: a planned integrated suite of tools — the repository is currently empty; purpose, modules, and workflows will be defined as development begins.
+`linked-suite` connects directly to your Gmail account via IMAP (`imap-tools`), monitors a configurable list of trusted content senders — pre-configured by default with:
 
-**linked-suite** is part of the [Alqudimi](https://github.com/Alqudimi?tab=repositories) collection of projects — AI, Arabic NLP, developer tooling, and evidence-based engineering. This repository targets **devtools** and is designed as a **library**.
+- `unionprogrammers3@gmail.com`
+- `devtlaks@gmail.com`
 
-**Technology stack:** Planned
+Whenever any monitored sender delivers an email, `linked-suite` automatically:
+
+1. Opens the incoming email (non-destructively by default; tracked in SQLite so no message is processed twice).
+2. Downloads all post images, videos, and document/carousel PDF attachments into organized local storage (`data/media/`).
+3. Runs a **multi-strategy smart content parser** built specifically for real-world Arabic & English LinkedIn content emails (handling plain text, RTL HTML cards, `.txt`/`.md` attachments, single & per-post Arabic RTL PDFs, mojibake repair, Markdown cleanup, and automatic first-comment link extraction).
+4. Deduplicates resent emails using normalized SHA-256 content fingerprints.
+5. Schedules every extracted post into collision-free future publishing slots (respecting timezone, daily caps, and minimum gaps).
+6. Publishes scheduled posts automatically to LinkedIn (with media/document uploads and optional automatic first comment) via **Playwright** or the **Official LinkedIn REST API**.
+
+---
 
 ## Key Features
 
-- Reserved suite project name
-- Empty repository: scope pending
-- Watch for the initial roadmap
+- **Default + Dynamic Sender Management:** Pre-seeded with `unionprogrammers3@gmail.com` and `devtlaks@gmail.com`; add, disable, enable, or remove any sender via `.env`, CLI, or Web UI.
+- **Built on `imap-tools`:** Full Gmail IMAP SSL support including localized/Arabic Gmail labels (e.g., `INBOX`, `المنشورات`, `منشورات المستودعات`).
+- **Smart 6-Pattern + Generic Email Parser:**
+  - Single-post plain text with manual instruction header & first-comment link extraction (`devtlaks`).
+  - Multi-post RTL HTML card bundles with per-post banners, PDF attachments, and first comments (`devtlaks`).
+  - Attached `.txt` and `.md` multi-post bundles with Markdown-to-LinkedIn cleanup (`unionprogrammers3`).
+  - Single multi-post & per-post Arabic RTL PDF text extraction using coordinate-sorted `PyMuPDF` span reconstruction (`unionprogrammers3`).
+  - Inline multi-post emails (`--- Post 1 ---`, `المنشور الأول:`, etc.).
+  - Magic-byte file detection (`PNG`, `JPEG`, `WEBP`, `PDF`, `MP4`) even when emails tag attachments as `application/octet-stream`.
+  - Automatic double/triple-encoded UTF-8 mojibake repair.
+- **Content-Source vs. Carousel PDF Intelligence:** Distinguishes text-only source PDFs (`linkedin_posts.pdf`) from visual LinkedIn carousel/document PDFs (`attachment.pdf`, `post-1-launch-attachment.pdf`).
+- **Collision-Free Auto-Scheduler (`APScheduler`):** Schedules into optimal daily windows (default `09:00`, `14:00`, `19:30` `Asia/Riyadh`) with daily caps, minimum intervals, and exponential-backoff retries.
+- **Dual LinkedIn Publisher Backends:**
+  - **Playwright Browser Automation** (using `LINKEDIN_EMAIL` + `LINKEDIN_PASSWORD` with persistent cookie session reuse & safe 2FA/checkpoint detection).
+  - **Official LinkedIn REST API** (optional, when `LINKEDIN_ACCESS_TOKEN` + `LINKEDIN_PERSON_URN` are provided).
+- **Rich CLI + RTL Arabic/English FastAPI Web Dashboard:** Manage senders, inspect downloaded images/PDFs, trigger Gmail sync, edit/reschedule/cancel posts, and monitor publish status.
 
-## How It Works
+---
 
-Reserved placeholder; the README will be updated with scope and modules when the project starts.
+## Supported Email Formats
 
-## Getting Started
+| Pattern | Source Example | Extracted Output |
+|---|---|---|
+| `devtlaks_single_text` | Plain text with instructions header + divider + `image.png` + `attachment.pdf` | 1 post + image + carousel PDF + first-comment URL |
+| `devtlaks_html_cards` | RTL HTML cards (`المنشور 1..3`) + `post-{N}-banner.png` + `post-{N}-attachment.pdf` | 3 posts paired 1-to-1 with banners, PDFs, and first comments |
+| `attached_text_or_markdown` | Cover email + `all_posts.txt` / `linkedin_posts*.md` + 3 PNGs | 3 cleaned LinkedIn posts paired with images 1..3 |
+| `attached_per_post_pdfs` | Cover email + `linkedin_post_1..3.pdf` + 3 PNGs | 3 RTL-reconstructed posts paired with images 1..3 |
+| `attached_bundle_pdf` | Cover email + `linkedin_posts*.pdf` + 3 PNGs | 3 RTL-reconstructed posts paired with images 1..3 |
+| `inline_multi_post` | Inline Arabic/English multi-post body + 3 PNGs | 3 posts paired with images 1..3 |
+| `generic_single_post` | Any custom sender email + media/PDFs | 1 cleaned post with all downloaded media |
+
+---
+
+## Quick Start
 
 ### Prerequisites
 
-- A Markdown viewer or GitHub itself
+- Python **3.10+**
+- Gmail account with **2-Step Verification** enabled and a [Gmail App Password](https://myaccount.google.com/apppasswords)
+- LinkedIn account credentials (or LinkedIn OAuth API token)
 
 ### Installation
 
 ```bash
 git clone https://github.com/Alqudimi/linked-suite.git
+cd linked-suite
+
+python -m venv .venv
+source .venv/bin/activate   # Windows: .venv\Scripts\activate
+
+pip install -e .
+playwright install --with-deps chromium
 ```
 
-### Usage
+### Configuration
+
+Copy `.env.example` to `.env` and fill in your credentials (never commit `.env`):
 
 ```bash
-# empty repository
+cp .env.example .env
 ```
+
+Key environment variables:
+
+```env
+EMAIL_APP=your-email@gmail.com
+EMAIL_APP_PASSWORD=xxxx-xxxx-xxxx-xxxx
+GMAIL_SENDERS=unionprogrammers3@gmail.com,devtlaks@gmail.com
+
+LINKEDIN_EMAIL=your-linkedin-email@example.com
+LINKEDIN_PASSWORD=your-linkedin-password
+
+SCHEDULE_TIMEZONE=Asia/Riyadh
+POSTING_TIMES=09:00,14:00,19:30
+MAX_POSTS_PER_DAY=3
+MIN_GAP_MINUTES=180
+```
+
+### Usage (CLI & Web Dashboard)
+
+```bash
+# 1. Inspect monitored senders (defaults pre-loaded)
+linked-suite senders list
+linked-suite senders add someone@example.com --name "Partner"
+
+# 2. List Gmail folders (supports Arabic labels)
+linked-suite folders
+
+# 3. Sync Gmail, download media & attachments, and auto-schedule posts
+linked-suite sync
+linked-suite sync --folder "منشورات المستودعات" --limit 10
+
+# 4. Inspect the scheduled queue and individual posts
+linked-suite queue list
+linked-suite queue show 1
+linked-suite queue reschedule 1 "2026-12-20 14:00"
+
+# 5. Verify LinkedIn session & test dry-run publish
+linked-suite linkedin check
+linked-suite publish 1 --dry-run
+
+# 6. Run continuous background automation daemon (sync + publish)
+linked-suite run --poll-minutes 15
+
+# 7. Launch the RTL Arabic/English Web Dashboard
+linked-suite web --port 8080
+```
+
+---
 
 ## Project Structure
 
-| Path | Purpose |
-|---|---|
-| `(empty)` | No files yet |
+```text
+linked-suite/
+├── pyproject.toml                 # Package config & CLI entry point
+├── requirements.txt               # Pinned runtime dependencies
+├── .env.example                   # Environment variable template
+├── src/linked_suite/
+│   ├── config.py                  # Settings & default senders loader
+│   ├── models.py                  # Pydantic data models
+│   ├── cli.py                     # Typer + Rich CLI
+│   ├── gmail/
+│   │   ├── fetcher.py             # imap-tools Gmail IMAP fetcher & media downloader
+│   │   ├── parser.py              # Smart 6-pattern + generic email parser
+│   │   └── text_utils.py          # RTL Arabic PDF extractor, mojibake repair, magic-byte detector
+│   ├── storage/
+│   │   └── db.py                  # SQLite persistence (senders, processed emails, queue, sync runs)
+│   ├── scheduler/
+│   │   ├── slot_allocator.py      # Collision-free timezone-aware slot allocator
+│   │   ├── pipeline.py            # Gmail -> Parse -> Deduplicate -> Schedule orchestrator
+│   │   └── daemon.py              # APScheduler continuous automation daemon
+│   ├── linkedin/
+│   │   ├── base.py                # Publisher interface & DryRunPublisher
+│   │   ├── playwright_publisher.py# Chromium browser automation + session persistence
+│   │   ├── api_publisher.py       # Optional Official LinkedIn REST API publisher
+│   │   └── factory.py             # Backend selector
+│   └── web/
+│       └── app.py                 # FastAPI REST API & Arabic/English RTL dashboard
+├── tests/                         # Automated pytest suite
+└── docs/                          # Bilingual documentation (EN + AR)
+```
+
+---
 
 ## Documentation
 
 | Document | Language | Purpose |
 |---|---|---|
-| [README.md](README.md) | English | This file — project overview and quick start |
-| [README_AR.md](README_AR.md) | العربية | دليل شامل بالعربية |
-| [CONTRIBUTING.md](CONTRIBUTING.md) | English | How to contribute, code standards, workflow |
-| [SECURITY.md](SECURITY.md) | English | Security policy and vulnerability reporting |
-| [CHANGELOG.md](CHANGELOG.md) | English | Version history |
-| [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md) | English | Community standards |
-| [docs/GUIDE.md](docs/GUIDE.md) | English | Complete user guide |
-| [docs/GUIDE_AR.md](docs/GUIDE_AR.md) | العربية | الدليل الكامل بالعربية |
-| [docs/API.md](docs/API.md) | English | Interface reference (where applicable) |
-| [docs/FAQ.md](docs/FAQ.md) | English + العربية | Frequently asked questions |
-| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | English | How the system is designed |
+| [README.md](README.md) | English | Project overview and quick start |
+| [README_AR.md](README_AR.md) | العربية | الدليل الشامل بالعربية |
+| [docs/GUIDE.md](docs/GUIDE.md) | English | Complete step-by-step user manual |
+| [docs/GUIDE_AR.md](docs/GUIDE_AR.md) | العربية | الدليل الكامل خطوة بخطوة |
+| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | English | System architecture & parser design |
+| [docs/API.md](docs/API.md) | English | FastAPI REST API & CLI reference |
 | [docs/SETUP.md](docs/SETUP.md) | English | Detailed environment setup |
-| [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md) | English + العربية | Fixing common problems |
+| [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md) | EN + AR | Common issues & fixes |
 
-## Contributing
-
-Contributions are welcome! Read [CONTRIBUTING.md](CONTRIBUTING.md) for the workflow, code standards, and expectations. Documentation contributions (English **and** Arabic) are especially valued.
-
-1. Fork the repository
-2. Create your branch (`git checkout -b feature/amazing`)
-3. Commit your changes (`git commit -m "Add: amazing feature"`)
-4. Push to the branch (`git push origin feature/amazing`)
-5. Open a pull request
+---
 
 ## Security
 
-Found a security issue? Please read [SECURITY.md](SECURITY.md) — report privately, never through public issues.
+- Never commit `.env`, `data/`, `*.db`, or `linkedin_session.json` — all are excluded in `.gitignore`.
+- Use a dedicated **Gmail App Password** rather than your main Google password.
+- See [SECURITY.md](SECURITY.md) for private vulnerability reporting.
+
+---
 
 ## License
 
-Distributed under the **MIT License**. See [LICENSE](LICENSE) for the full text.
+Distributed under the **MIT License**. See [LICENSE](LICENSE) for full details.
 
+```text
+MIT License — Copyright (c) 2026 Abdulaziz mohammed Alqudimi
 ```
-MIT License — Copyright (c) 2026 Abdulaziz Mohammed Alqudimi
-```
-
-## Support
-
-- 📖 Read the [documentation](#documentation) and the [FAQ](docs/FAQ.md) first
-- 🐛 [Open an issue](../../issues/new/choose) for bugs or feature requests
-- 📧 Email the maintainer: abodx1234freey@gmail.com
-- ⭐ Star the repository if it helped you
 
 ---
 
 <div align="center">
 
-**[⬆ back to top](#readme)**
-
-Made with ❤️ by [Abdulaziz Mohammed Alqudimi](https://github.com/Alqudimi) · [Alqudimi Technology](https://github.com/Alqudimi)
+Made with ❤️ by **[Abdulaziz mohammed Alqudimi](https://github.com/Alqudimi)** (`Alqudimi`) · abodx1234freey@gmail.com
 
 </div>

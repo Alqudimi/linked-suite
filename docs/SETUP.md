@@ -1,76 +1,59 @@
 # Detailed Environment Setup — linked-suite
 
-A deeper version of the README quick start, covering edge cases and alternative environments.
+## Prerequisites
 
-## Prerequisites Checklist
+- Python **3.10+** (`python3 --version`)
+- Git (`git --version`)
+- Gmail account with **2-Step Verification** enabled and an **App Password** created at https://myaccount.google.com/apppasswords
+- LinkedIn account credentials (`LINKEDIN_EMAIL`, `LINKEDIN_PASSWORD`) or LinkedIn OAuth API token
 
-- [ ] A Markdown viewer
-- [ ] Git installed (`git --version`)
-- [ ] Internet access for clone + dependencies
-
-## Standard Setup (recommended)
-
-Follow [GUIDE.md → Installation](GUIDE.md#5-installation-walkthrough).
-
-## Python-Specific (when applicable)
+## Installation
 
 ```bash
-# create an isolated environment
-python -m venv .venv
-source .venv/bin/activate      # Linux/macOS
-# .venv\Scripts\activate     # Windows
+git clone https://github.com/Alqudimi/linked-suite.git
+cd linked-suite
 
-# install inside the environment
+python3 -m venv .venv
+source .venv/bin/activate      # Windows: .venv\Scripts\activate
+
 pip install --upgrade pip
-pip install -r requirements.txt
+pip install -e ".[dev]"
+
+# Install Chromium for Playwright LinkedIn publishing
+playwright install --with-deps chromium
 ```
 
-## Node-Specific (when applicable)
+## Environment Variables (`.env`)
 
-```bash
-# use the lockfile when present for reproducible installs
-npm ci        # when package-lock.json exists
-npm install   # otherwise
-```
-
-## Environment Variables
-
-If `.env.example` exists in the repository:
+Copy `.env.example` to `.env` and fill in your credentials:
 
 ```bash
 cp .env.example .env
-# open .env and fill every required value
 ```
 
-Rules:
-- `.env` is git-ignored by design — never commit or paste it anywhere.
-- `.env.example` documents every variable the app reads; keep it in sync.
+Supported variables:
 
-## Running Behind a Proxy
+- `EMAIL_APP` (or `GMAIL_EMAIL`): Gmail address receiving post emails
+- `EMAIL_APP_PASSWORD` (or `GMAIL_APP_PASSWORD`): 16-character Gmail App Password
+- `GMAIL_SENDERS`: Comma-separated sender addresses (default: `unionprogrammers3@gmail.com,devtlaks@gmail.com`)
+- `IMAP_FOLDERS`: Comma-separated Gmail folders/labels (default: `INBOX`; supports Arabic folders like `المنشورات`)
+- `LINKEDIN_EMAIL` / `LINKEDIN_PASSWORD`: LinkedIn account credentials for Playwright publisher
+- `LINKEDIN_BACKEND`: `auto` | `playwright` | `api` | `dry_run`
+- `SCHEDULE_TIMEZONE`: IANA timezone (default: `Asia/Riyadh`)
+- `POSTING_TIMES`: Comma-separated 24-hour times (default: `09:00,14:00,19:30`)
+- `MIN_GAP_MINUTES`: Minimum gap between posts (default: `180`)
+- `MAX_POSTS_PER_DAY`: Maximum posts scheduled per day (default: `3`)
 
-```bash
-export HTTP_PROXY=http://user:pass@proxy:port
-export HTTPS_PROXY=http://user:pass@proxy:port
-```
+> Never commit `.env`, `data/`, `*.db`, or `data/linkedin_session.json`.
 
 ## Verification
 
 ```bash
-# empty repository
+pytest -v
+linked-suite senders list
+linked-suite sync --limit 3 --dry-run
 ```
-
-If this completes, your environment is correct.
-
-## Common Setup Failures
-
-| Failure | Meaning | Fix |
-|---|---|---|
-| `python: command not found` | Python missing or named `python3` | Install Python 3.10+ or use `python3` |
-| `npm: command not found` | Node.js missing | Install Node 20+ |
-| Compiler errors on install | Build tools missing | Install build-essential (Linux) / Xcode CLT (macOS) |
-| Certificates error | Corporate SSL interception | Add your CA to the trust store |
-| Out of disk | Dependency caches large | Free space or relocate caches |
 
 ---
 
-Maintained by [Abdulaziz Mohammed Alqudimi](https://github.com/Alqudimi) · Alqudimi Technology
+Maintained by [Abdulaziz mohammed Alqudimi](https://github.com/Alqudimi) (`Alqudimi`) · abodx1234freey@gmail.com
