@@ -1,6 +1,7 @@
 # linked-suite
 
 [![CI](https://github.com/Alqudimi/linked-suite/actions/workflows/ci.yml/badge.svg)](https://github.com/Alqudimi/linked-suite/actions/workflows/ci.yml)
+[![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/Alqudimi/linked-suite/blob/main/notebooks/linked_suite_colab.ipynb)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](https://github.com/Alqudimi/linked-suite/blob/main/LICENSE)
 [![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-blue.svg)](https://www.python.org/)
 [![GitHub stars](https://img.shields.io/github/stars/Alqudimi/linked-suite?style=social)](https://github.com/Alqudimi/linked-suite/stargazers)
